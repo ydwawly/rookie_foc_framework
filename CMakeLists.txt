@@ -76,6 +76,7 @@ target_sources(${PROJECT_NAME}.elf PRIVATE
         FOC_Core/pid.c
         FOC_Core/protect.c
         Addons/debug_vofa.c
+        Addons/calib_zero.c
 )
 set(HEX_FILE ${PROJECT_BINARY_DIR}/${PROJECT_NAME}.hex)
 set(BIN_FILE ${PROJECT_BINARY_DIR}/${PROJECT_NAME}.bin)

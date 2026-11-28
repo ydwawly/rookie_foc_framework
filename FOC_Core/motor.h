@@ -29,6 +29,8 @@ typedef struct Motor_s {
     volatile MotorState_t state;
     volatile CtrlMode_t   mode;
     volatile uint16_t     fault_code;
+    int8_t  encoder_sign;   // 编码器方向 (+1/-1)，上电取默认宏，校准后自动更新
+    float   elec_zero;      // 电角度零位 (rad)，上电取默认宏，校准后自动更新
 
     float openloop_rpm;     // 开环目标机械转速 (rpm)
     float openloop_uq;      // 开环目标 q 轴电压 (V)
@@ -74,5 +76,5 @@ bool Motor_ClearFault(Motor_t *m);
 void Motor_FastLoop_20kHz(Motor_t *m);
 /** @brief 1kHz TIM2 中断入口：更新母线、慢环保护（第 3 步加入速度/位置环）。 */
 void Motor_SlowLoop_1kHz(Motor_t *m);
-
+bool Motor_StartCalib(Motor_t *m);
 #endif //ROOKIE_FOC_FRAMEWORK_MOTOR_H

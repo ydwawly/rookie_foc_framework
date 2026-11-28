@@ -61,6 +61,7 @@ volatile uint8_t cmd_mode   = 2;   // 0=开环, 1=力矩, 2=速度, 3=位置
 
 static uint32_t last_ui_ms   = 0U;
 static uint32_t last_vofa_ms = 0U;
+static MotorState_t prev_state   = MOTOR_STATE_IDLE;
 /* USER CODE END PV */
 
 /* Private function prototypes -----------------------------------------------*/
@@ -154,13 +155,21 @@ int main(void)
       if ((now - last_ui_ms) >= 10U)
       {
           last_ui_ms = now;
+
+          // 校准自然结束或运行中触发故障时，自动复位命令字，防止反复重入
+          if (prev_state == MOTOR_STATE_CALIB && g_motor.state != MOTOR_STATE_CALIB)
+              cmd_enable = 0U;
+          if (prev_state == MOTOR_STATE_RUN && g_motor.state == MOTOR_STATE_FAULT)
+              cmd_enable = 0U;
+
           if (cmd_enable == 1U && g_motor.state == MOTOR_STATE_IDLE)
           {
               CtrlMode_t m = (cmd_mode <= 3U) ? (CtrlMode_t)cmd_mode : CTRL_MODE_SPEED;
               if (!Motor_Enable(&g_motor, m))
                   cmd_enable = 0U;
           }
-          else if (cmd_enable == 0U && g_motor.state == MOTOR_STATE_RUN)
+          else if (cmd_enable == 0U &&
+                   (g_motor.state == MOTOR_STATE_RUN || g_motor.state == MOTOR_STATE_CALIB))
           {
               Motor_Disable(&g_motor);
           }
@@ -169,10 +178,22 @@ int main(void)
               Motor_ClearFault(&g_motor);
               cmd_enable = 0U;
           }
+          else if (cmd_enable == 3U && g_motor.state == MOTOR_STATE_IDLE)
+          {
+              // 启动成功时保持 cmd_enable == 3，直到校准结束由上方 prev_state 自动清零
+              if (!Motor_StartCalib(&g_motor))
+                  cmd_enable = 0U;
+          }
 
-          HAL_GPIO_WritePin(LED_G_GPIO_Port, LED_G_Pin, (g_motor.state == MOTOR_STATE_IDLE)  ? GPIO_PIN_RESET : GPIO_PIN_SET);
-          HAL_GPIO_WritePin(LED_B_GPIO_Port, LED_B_Pin, (g_motor.state == MOTOR_STATE_RUN)   ? GPIO_PIN_RESET : GPIO_PIN_SET);
-          HAL_GPIO_WritePin(LED_R_GPIO_Port, LED_R_Pin, (g_motor.state == MOTOR_STATE_FAULT) ? GPIO_PIN_RESET : GPIO_PIN_SET);
+          prev_state = g_motor.state;
+
+          bool is_idle  = (g_motor.state == MOTOR_STATE_IDLE);
+          bool is_run   = (g_motor.state == MOTOR_STATE_RUN);
+          bool is_calib = (g_motor.state == MOTOR_STATE_CALIB);
+          bool is_fault = (g_motor.state == MOTOR_STATE_FAULT);
+          HAL_GPIO_WritePin(LED_G_GPIO_Port, LED_G_Pin, (is_idle || is_calib) ? GPIO_PIN_RESET : GPIO_PIN_SET);
+          HAL_GPIO_WritePin(LED_B_GPIO_Port, LED_B_Pin, (is_run  || is_calib) ? GPIO_PIN_RESET : GPIO_PIN_SET);
+          HAL_GPIO_WritePin(LED_R_GPIO_Port, LED_R_Pin, is_fault              ? GPIO_PIN_RESET : GPIO_PIN_SET);
       }
   }
   /* USER CODE END 3 */

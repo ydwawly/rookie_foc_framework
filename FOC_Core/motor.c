@@ -11,7 +11,9 @@
 #include "stm32g4xx_hal.h"
 #include <math.h>
 #include <string.h>
-
+#if ENABLE_CALIB_ZERO
+#include "calib_zero.h"
+#endif
 static float Clamp(float x, float lo, float hi)
 {
     if (x < lo) return lo;
@@ -33,7 +35,8 @@ void Motor_Init(Motor_t *m)
     m->state = MOTOR_STATE_IDLE;
     m->mode  = CTRL_MODE_OPENLOOP;
     m->vbus  = Bsp_ADC_GetVbus();
-
+    m->encoder_sign = MOTOR_ENCODER_SIGN;
+    m->elec_zero    = MOTOR_ELEC_ZERO_RAD;
     // 按经典极零点对消法整定电流环 PI：Kp = ωc * L, Ki = ωc * Rs
     float wc    = FOC_TWO_PI * CURRENT_LOOP_BW_HZ;
     float u_lim = (m->vbus > 5.0f ? m->vbus : 24.0f) * 0.4f;
@@ -89,6 +92,7 @@ bool Motor_Enable(Motor_t *m, CtrlMode_t mode)
 
 void Motor_Disable(Motor_t *m)
 {
+    uint32_t primask = __get_PRIMASK();
     __disable_irq();
     Bsp_PWM_Disable();
     PID_Reset(&m->pid_id);
@@ -102,7 +106,7 @@ void Motor_Disable(Motor_t *m)
     m->duty_a = m->duty_b = m->duty_c = 0.5f;
     if (m->state != MOTOR_STATE_FAULT)
         m->state = MOTOR_STATE_IDLE;
-    __enable_irq();
+    __set_PRIMASK(primask);
 }
 
 void Motor_EmergencyStop(Motor_t *m)
@@ -131,6 +135,34 @@ bool Motor_ClearFault(Motor_t *m)
     return true;
 }
 
+bool Motor_StartCalib(Motor_t *m)
+{
+#if ENABLE_CALIB_ZERO
+    if (m->state != MOTOR_STATE_IDLE || m->fault_code != FAULT_NONE)
+        return false;
+
+    m->vbus = Bsp_ADC_GetVbus();
+    if (m->vbus < PROTECT_VBUS_MIN_V || m->vbus > PROTECT_VBUS_MAX_V)
+        return false;
+
+    if (Bsp_Encoder_GetAgeMs() > PROTECT_ENC_TIMEOUT_MS)
+        return false;
+
+    CalibZero_Start();
+    Protect_Reset();
+    uint32_t primask = __get_PRIMASK();
+    __disable_irq();
+    m->state = MOTOR_STATE_CALIB;
+    Bsp_PWM_Enable();
+    __set_PRIMASK(primask);
+    return true;
+#else
+    (void)m;
+    return false;
+#endif
+}
+
+
 /* ============================================================================
 * 20kHz 快环：采样 -> 过流保护 -> 电角度 -> Clarke/Park -> 电流 PI -> SVPWM
 * ============================================================================ */
@@ -139,13 +171,30 @@ void Motor_FastLoop_20kHz(Motor_t *m)
     // 1. 采样三相电流与编码器角度，立即做硬过流检查
     Bsp_ADC_GetCurrent(&m->ia, &m->ib, &m->ic);
     float raw_angle = Bsp_Encoder_GetAngleRad();
-    m->mech_angle   = FOC_WrapAngle((float)MOTOR_ENCODER_SIGN * raw_angle);
-
+    m->mech_angle   = FOC_WrapAngle((float)m->encoder_sign * raw_angle);
     if (Protect_CheckFast(m))
     {
         Motor_EmergencyStop(m);
         return;
     }
+
+#if ENABLE_CALIB_ZERO
+    if (m->state == MOTOR_STATE_CALIB)
+    {
+        if (CalibZero_FastTick(m, raw_angle, &m->u_alpha, &m->u_beta))
+        {
+            FOC_SVPWM(m->u_alpha, m->u_beta, m->vbus, (PWM_DUTY_MAX - 0.5f),&m->duty_a, &m->duty_b, &m->duty_c);
+            Bsp_PWM_SetDuty(m->duty_a, m->duty_b, m->duty_c);
+        }
+        else
+        {
+            Motor_Disable(m);
+            m->pos_inited = false;
+            m->speed_rpm  = 0.0f;
+        }
+        return;
+    }
+#endif
 
     if (m->state != MOTOR_STATE_RUN)
         return;
@@ -158,7 +207,7 @@ void Motor_FastLoop_20kHz(Motor_t *m)
     }
     else
     {
-        m->elec_angle = FOC_WrapAngle((float)MOTOR_POLE_PAIRS * m->mech_angle - MOTOR_ELEC_ZERO_RAD);
+        m->elec_angle = FOC_WrapAngle((float)MOTOR_POLE_PAIRS * m->mech_angle - m->elec_zero);
     }
     float sin_t,cos_t;
     FOC_SinCos(m->elec_angle, &sin_t, &cos_t);

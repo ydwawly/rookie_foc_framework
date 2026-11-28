@@ -65,4 +65,7 @@
 #define ENABLE_COGGING_COMP     0
 #define ENABLE_FLUX_OBSERVER    0
 #define ENABLE_DEBUG_VOFA       1                        // 1: 开启 USART3 JustFloat 波形发送
+#define ENABLE_CALIB_ZERO       1        // 1: 启用新手一键零位与方向校准插件
+#define CALIB_CURRENT_A         1.50f    // 校准吸合目标电流 (A)
+#define CALIB_MAX_VOLT_V        2.00f    // 校准安全电压上限 (V)
 #endif //ROOKIE_FOC_FRAMEWORK_MOTOR_CONFIG_H
