@@ -31,6 +31,7 @@
 #include "bsp_pwm.h"
 #include "bsp_adc.h"
 #include "bsp_encoder.h"
+#include "motor.h"
 /* USER CODE END Includes */
 
 /* Private typedef -----------------------------------------------------------*/
@@ -51,13 +52,11 @@
 /* Private variables ---------------------------------------------------------*/
 
 /* USER CODE BEGIN PV */
-volatile float dbg_vbus = 0.0f;
-volatile float dbg_ia = 0.0f, dbg_ib = 0.0f, dbg_ic = 0.0f;
-volatile float dbg_off_a = 0.0f, dbg_off_c = 0.0f;
-volatile float dbg_enc_rad = 0.0f;
-volatile uint32_t dbg_enc_age = 0U;
-volatile uint32_t dbg_20k_cnt = 0U;
-volatile uint32_t dbg_1k_cnt = 0U;
+Motor_t g_motor;
+static volatile bool foc_ready = false;
+// 调试器远程控车命令（上电默认 0 = 停机，改值即可启停，无需反复烧录）
+volatile uint8_t cmd_enable = 0;   // 写 1 启动，写 0 停机，故障后写 2 清除故障
+volatile uint8_t cmd_mode   = 0;   // 0 = 开环强拖(OPENLOOP), 1 = 力矩闭环(TORQUE)
 /* USER CODE END PV */
 
 /* Private function prototypes -----------------------------------------------*/
@@ -119,9 +118,16 @@ int main(void)
         HAL_GPIO_WritePin(LED_R_GPIO_Port, LED_R_Pin, GPIO_PIN_RESET);
         Error_Handler();
     }
-    Bsp_ADC_GetOffsets((float *)&dbg_off_a, (float *)&dbg_off_c);
     // 4. 硬件层自检通过，点亮绿灯
     HAL_GPIO_WritePin(LED_G_GPIO_Port, LED_G_Pin, GPIO_PIN_RESET);
+    // 等待母线电压稳定（防止刚上电电容未充饱）
+    HAL_Delay(20);
+    // 初始化 FOC 核心，设置保守的默认测试参数
+    Motor_Init(&g_motor);
+    g_motor.openloop_rpm = 30.0f;   // 开环默认 30 rpm
+    g_motor.openloop_uq  = 0.50f;   // 开环默认 0.5V（0.18Ω 绕组下峰值电流约 2.7A，安全）
+    g_motor.target_iq    = 0.0f;    // 电流环默认 0A（最安全的零力矩状态）
+    foc_ready = true;
   /* USER CODE END 2 */
 
   /* Infinite loop */
@@ -131,10 +137,28 @@ int main(void)
     /* USER CODE END WHILE */
 
     /* USER CODE BEGIN 3 */
-      dbg_vbus    = Bsp_ADC_GetVbus();
-      Bsp_ADC_GetCurrent((float *)&dbg_ia, (float *)&dbg_ib, (float *)&dbg_ic);
-      dbg_enc_rad = Bsp_Encoder_GetAngleRad();
-      dbg_enc_age = Bsp_Encoder_GetAgeMs();
+      // 1. 响应调试命令
+      if (cmd_enable == 1U && g_motor.state == MOTOR_STATE_IDLE)
+      {
+          CtrlMode_t m = (cmd_mode == 1U) ? CTRL_MODE_TORQUE : CTRL_MODE_OPENLOOP;
+          if (!Motor_Enable(&g_motor, m))
+              cmd_enable = 0U;   // 条件不满足，自动复位命令
+      }
+      else if (cmd_enable == 0U && g_motor.state == MOTOR_STATE_RUN)
+      {
+          Motor_Disable(&g_motor);
+      }
+      else if (cmd_enable == 2U && g_motor.state == MOTOR_STATE_FAULT)
+      {
+          Motor_ClearFault(&g_motor);
+          cmd_enable = 0U;
+      }
+
+      // 2. RGB LED 直观指示状态（低电平亮）：绿=IDLE，蓝=RUN，红=FAULT
+      HAL_GPIO_WritePin(LED_G_GPIO_Port, LED_G_Pin, (g_motor.state == MOTOR_STATE_IDLE)  ? GPIO_PIN_RESET : GPIO_PIN_SET);
+      HAL_GPIO_WritePin(LED_B_GPIO_Port, LED_B_Pin, (g_motor.state == MOTOR_STATE_RUN)   ? GPIO_PIN_RESET : GPIO_PIN_SET);
+      HAL_GPIO_WritePin(LED_R_GPIO_Port, LED_R_Pin, (g_motor.state == MOTOR_STATE_FAULT) ? GPIO_PIN_RESET : GPIO_PIN_SET);
+
       HAL_Delay(10);
   }
   /* USER CODE END 3 */
@@ -192,18 +216,16 @@ void HAL_ADCEx_InjectedConvCpltCallback(ADC_HandleTypeDef *hadc)
     if (hadc->Instance != ADC2) return;
 
     Bsp_ADC_OnInjectedIRQ();
-    dbg_20k_cnt++;
-    // 触发下一次非阻塞编码器读取
+    if (foc_ready)
+        Motor_FastLoop_20kHz(&g_motor);
+
     Bsp_Encoder_TriggerRead();
 }
 
-// 1kHz 慢环定时回调（TIM2）
 void HAL_TIM_PeriodElapsedCallback(TIM_HandleTypeDef *htim)
 {
-    if (htim->Instance == TIM2)
-    {
-        dbg_1k_cnt++;
-    }
+    if (htim->Instance == TIM2 && foc_ready)
+        Motor_SlowLoop_1kHz(&g_motor);
 }
 
 // SPI1 DMA 收发完成回调（磁编码器）

@@ -70,6 +70,10 @@ target_sources(${PROJECT_NAME}.elf PRIVATE
         BSP/bsp_adc.c
         BSP/bsp_encoder.c
         BSP/bsp_pwm.c
+        FOC_Core/foc_math.c
+        FOC_Core/motor.c
+        FOC_Core/pid.c
+        FOC_Core/protect.c
 )
 set(HEX_FILE ${PROJECT_BINARY_DIR}/${PROJECT_NAME}.hex)
 set(BIN_FILE ${PROJECT_BINARY_DIR}/${PROJECT_NAME}.bin)
