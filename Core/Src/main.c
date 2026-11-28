@@ -27,7 +27,10 @@
 
 /* Private includes ----------------------------------------------------------*/
 /* USER CODE BEGIN Includes */
-
+#include "motor_config.h"
+#include "bsp_pwm.h"
+#include "bsp_adc.h"
+#include "bsp_encoder.h"
 /* USER CODE END Includes */
 
 /* Private typedef -----------------------------------------------------------*/
@@ -48,7 +51,13 @@
 /* Private variables ---------------------------------------------------------*/
 
 /* USER CODE BEGIN PV */
-
+volatile float dbg_vbus = 0.0f;
+volatile float dbg_ia = 0.0f, dbg_ib = 0.0f, dbg_ic = 0.0f;
+volatile float dbg_off_a = 0.0f, dbg_off_c = 0.0f;
+volatile float dbg_enc_rad = 0.0f;
+volatile uint32_t dbg_enc_age = 0U;
+volatile uint32_t dbg_20k_cnt = 0U;
+volatile uint32_t dbg_1k_cnt = 0U;
 /* USER CODE END PV */
 
 /* Private function prototypes -----------------------------------------------*/
@@ -98,7 +107,21 @@ int main(void)
   MX_USART1_UART_Init();
   MX_USART3_UART_Init();
   /* USER CODE BEGIN 2 */
-
+    // 1. 初始化编码器片选与 PWM 定时器（驱动引脚仍关闭，安全）
+    Bsp_Encoder_Init();
+    Bsp_PWM_Init();
+    // 2. 启动 1kHz TIM2（同时给 ADC2 常规组提供硬件触发）
+    HAL_TIM_Base_Start_IT(&htim2);
+    // 3. 启动 ADC2 并完成 512 点零电流偏置校准（依赖 TIM1_CH4 触发）
+    if (!Bsp_ADC_Init())
+    {
+        // 校准失败点亮红灯（LED 低电平有效）
+        HAL_GPIO_WritePin(LED_R_GPIO_Port, LED_R_Pin, GPIO_PIN_RESET);
+        Error_Handler();
+    }
+    Bsp_ADC_GetOffsets((float *)&dbg_off_a, (float *)&dbg_off_c);
+    // 4. 硬件层自检通过，点亮绿灯
+    HAL_GPIO_WritePin(LED_G_GPIO_Port, LED_G_Pin, GPIO_PIN_RESET);
   /* USER CODE END 2 */
 
   /* Infinite loop */
@@ -108,6 +131,11 @@ int main(void)
     /* USER CODE END WHILE */
 
     /* USER CODE BEGIN 3 */
+      dbg_vbus    = Bsp_ADC_GetVbus();
+      Bsp_ADC_GetCurrent((float *)&dbg_ia, (float *)&dbg_ib, (float *)&dbg_ic);
+      dbg_enc_rad = Bsp_Encoder_GetAngleRad();
+      dbg_enc_age = Bsp_Encoder_GetAgeMs();
+      HAL_Delay(10);
   }
   /* USER CODE END 3 */
 }
@@ -158,7 +186,39 @@ void SystemClock_Config(void)
 }
 
 /* USER CODE BEGIN 4 */
+// 20kHz 注入完成回调（ADC2）
+void HAL_ADCEx_InjectedConvCpltCallback(ADC_HandleTypeDef *hadc)
+{
+    if (hadc->Instance != ADC2) return;
 
+    Bsp_ADC_OnInjectedIRQ();
+    dbg_20k_cnt++;
+    // 触发下一次非阻塞编码器读取
+    Bsp_Encoder_TriggerRead();
+}
+
+// 1kHz 慢环定时回调（TIM2）
+void HAL_TIM_PeriodElapsedCallback(TIM_HandleTypeDef *htim)
+{
+    if (htim->Instance == TIM2)
+    {
+        dbg_1k_cnt++;
+    }
+}
+
+// SPI1 DMA 收发完成回调（磁编码器）
+void HAL_SPI_TxRxCpltCallback(SPI_HandleTypeDef *hspi)
+{
+    if (hspi->Instance == SPI1)
+        Bsp_Encoder_OnDmaComplete();
+}
+
+// SPI1 错误回调
+void HAL_SPI_ErrorCallback(SPI_HandleTypeDef *hspi)
+{
+    if (hspi->Instance == SPI1)
+        Bsp_Encoder_OnError();
+}
 /* USER CODE END 4 */
 
 /**
