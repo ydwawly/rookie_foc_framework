@@ -52,11 +52,12 @@ include_directories(Core/Inc Drivers/STM32G4xx_HAL_Driver/Inc Drivers/STM32G4xx_
                     BSP
                     App
                     FOC_Core
+                    Addons
 )
 
 add_definitions(-DDEBUG -DUSE_HAL_DRIVER -DSTM32G431xx)
 
-file(GLOB_RECURSE SOURCES "Core/*.*" "Drivers/*.*" "BSP/*.c" "App/*.c" "FOC_Core/*.c")
+file(GLOB_RECURSE SOURCES "Core/*.*" "Drivers/*.*" "BSP/*.c" "App/*.c" "FOC_Core/*.c" "Addons/*.c")
 
 set(LINKER_SCRIPT ${CMAKE_SOURCE_DIR}/STM32G431RBTX_FLASH.ld)
 
@@ -74,6 +75,7 @@ target_sources(${PROJECT_NAME}.elf PRIVATE
         FOC_Core/motor.c
         FOC_Core/pid.c
         FOC_Core/protect.c
+        Addons/debug_vofa.c
 )
 set(HEX_FILE ${PROJECT_BINARY_DIR}/${PROJECT_NAME}.hex)
 set(BIN_FILE ${PROJECT_BINARY_DIR}/${PROJECT_NAME}.bin)

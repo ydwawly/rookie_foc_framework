@@ -19,6 +19,14 @@ static float Clamp(float x, float lo, float hi)
     return x;
 }
 
+static float RampTo(float current, float target, float max_step)
+{
+    float diff = target - current;
+    if (diff >  max_step) return current + max_step;
+    if (diff < -max_step) return current - max_step;
+    return target;
+}
+
 void Motor_Init(Motor_t *m)
 {
     memset(m, 0, sizeof(*m));
@@ -31,7 +39,10 @@ void Motor_Init(Motor_t *m)
     float u_lim = (m->vbus > 5.0f ? m->vbus : 24.0f) * 0.4f;
     PID_Init(&m->pid_id, wc * MOTOR_LD_H, wc * MOTOR_RS_OHM, u_lim);
     PID_Init(&m->pid_iq, wc * MOTOR_LQ_H, wc * MOTOR_RS_OHM, u_lim);
-
+    // 2. 速度环 PI（输入 rpm 误差，输出目标电流 Iq）
+    PID_Init(&m->pid_speed, SPEED_LOOP_KP, SPEED_LOOP_KI, MOTOR_MAX_CURRENT_A);
+    // 3. 位置环纯 P（输入 rad 误差，输出目标转速 rpm）
+    PID_Init(&m->pid_pos, POS_LOOP_KP, 0.0f, POS_MAX_SPEED_RPM);
     Protect_Reset();
     Bsp_PWM_Disable();
 }
@@ -56,10 +67,18 @@ bool Motor_Enable(Motor_t *m, CtrlMode_t mode)
     m->pid_iq.out_limit = u_lim;
     PID_Reset(&m->pid_id);
     PID_Reset(&m->pid_iq);
+    PID_Reset(&m->pid_speed);
+    PID_Reset(&m->pid_pos);
     Protect_Reset();
 
     // 关中断原子切换状态并开启桥臂
     __disable_irq();
+    // 无扰切入：速度斜坡从当前实测转速起步；位置模式以当前位置为起点防猛冲
+    m->vel_ref = m->speed_rpm;
+    if (mode == CTRL_MODE_POSITION)
+        m->target_pos = m->total_pos;
+    if (mode == CTRL_MODE_SPEED || mode == CTRL_MODE_POSITION)
+        m->target_iq = 0.0f;
     m->mode  = mode;
     m->state = MOTOR_STATE_RUN;
     Bsp_PWM_Enable();
@@ -74,6 +93,10 @@ void Motor_Disable(Motor_t *m)
     Bsp_PWM_Disable();
     PID_Reset(&m->pid_id);
     PID_Reset(&m->pid_iq);
+    PID_Reset(&m->pid_speed);
+    PID_Reset(&m->pid_pos);
+    m->target_iq = 0.0f;
+    m->vel_ref   = 0.0f;
     m->ud = m->uq = 0.0f;
     m->u_alpha = m->u_beta = 0.0f;
     m->duty_a = m->duty_b = m->duty_c = 0.5f;
@@ -86,6 +109,7 @@ void Motor_EmergencyStop(Motor_t *m)
 {
     __disable_irq();
     Bsp_PWM_Disable();
+    m->target_iq = 0.0f;
     m->state = MOTOR_STATE_FAULT;
     __enable_irq();
 }
@@ -94,7 +118,6 @@ bool Motor_ClearFault(Motor_t *m)
 {
     if (m->state != MOTOR_STATE_FAULT) return true;
 
-    // 确认母线已恢复正常才允许清故障
     m->vbus = Bsp_ADC_GetVbus();
     if (m->vbus < PROTECT_VBUS_MIN_V || m->vbus > PROTECT_VBUS_MAX_V)
         return false;
@@ -109,13 +132,14 @@ bool Motor_ClearFault(Motor_t *m)
 }
 
 /* ============================================================================
- * 20kHz 快环：整套 FOC 核心链路一览无余
- * ============================================================================ */
+* 20kHz 快环：采样 -> 过流保护 -> 电角度 -> Clarke/Park -> 电流 PI -> SVPWM
+* ============================================================================ */
 void Motor_FastLoop_20kHz(Motor_t *m)
 {
     // 1. 采样三相电流与编码器角度，立即做硬过流检查
     Bsp_ADC_GetCurrent(&m->ia, &m->ib, &m->ic);
-    m->mech_angle = Bsp_Encoder_GetAngleRad();
+    float raw_angle = Bsp_Encoder_GetAngleRad();
+    m->mech_angle   = FOC_WrapAngle((float)MOTOR_ENCODER_SIGN * raw_angle);
 
     if (Protect_CheckFast(m))
     {
@@ -134,8 +158,7 @@ void Motor_FastLoop_20kHz(Motor_t *m)
     }
     else
     {
-        float raw_e = (float)MOTOR_POLE_PAIRS * (float)MOTOR_ENCODER_SIGN * m->mech_angle;
-        m->elec_angle = FOC_WrapAngle(raw_e - MOTOR_ELEC_ZERO_RAD);
+        m->elec_angle = FOC_WrapAngle((float)MOTOR_POLE_PAIRS * m->mech_angle - MOTOR_ELEC_ZERO_RAD);
     }
     float sin_t,cos_t;
     FOC_SinCos(m->elec_angle, &sin_t, &cos_t);
@@ -163,13 +186,47 @@ void Motor_FastLoop_20kHz(Motor_t *m)
 }
 
 /* ============================================================================
- * 1kHz 慢环：更新母线 + 慢环物理保护（第 3 步在此接入速度/位置环）
- * ============================================================================ */
+* 1kHz 慢环：多圈位置/测速 -> 慢环保护 -> 位置 P -> 速度 PI -> 输出 target_iq
+* ============================================================================ */
 void Motor_SlowLoop_1kHz(Motor_t *m)
 {
     m->vbus = Bsp_ADC_GetVbus();
+    // 1. 多圈位置解绕与一阶低通测速（即便在 IDLE 态也持续更新，手拧即可观察转速）
+    float angle = m->mech_angle;
+    if (!m->pos_inited)
+    {
+        m->prev_mech_angle = angle;
+        m->pos_inited = true;
+    }
+    else
+    {
+        float delta = angle - m->prev_mech_angle;
+        if (delta > FOC_PI) delta -= FOC_TWO_PI;
+        if (delta < -FOC_PI) delta += FOC_TWO_PI;
+        m->prev_mech_angle = angle;
+        m->total_pos += delta;
+        float raw_rpm = (delta / SLOW_LOOP_DT) * (60.0f / FOC_TWO_PI);
+        float alpha = SLOW_LOOP_DT / (SPEED_LPF_TAU_S + SLOW_LOOP_DT);
+        m->speed_rpm += alpha * (raw_rpm - m->speed_rpm);
+    }
+    // 2. 慢环物理保护（母线过压/欠压、编码器超时）
     if (Protect_CheckSlow(m))
     {
         Motor_EmergencyStop(m);
+    }
+    if (m->state != MOTOR_STATE_RUN)
+        return;
+
+    // 3. 串级外环：位置 P -> 速度 PI -> 输出目标电流给 20kHz 电流环
+    if (m->mode == CTRL_MODE_POSITION)
+    {
+        m->vel_ref   = PID_Step(&m->pid_pos, m->target_pos - m->total_pos, SLOW_LOOP_DT);
+        m->target_iq = PID_Step(&m->pid_speed, m->vel_ref - m->speed_rpm, SLOW_LOOP_DT);
+    }
+    else if (m->mode == CTRL_MODE_SPEED)
+    {
+        float vel_cmd = Clamp(m->target_vel, -MOTOR_MAX_SPEED_RPM, MOTOR_MAX_SPEED_RPM);
+        m->vel_ref    = RampTo(m->vel_ref, vel_cmd, SPEED_ACCEL_RPM_S * SLOW_LOOP_DT);
+        m->target_iq  = PID_Step(&m->pid_speed, m->vel_ref - m->speed_rpm, SLOW_LOOP_DT);
     }
 }

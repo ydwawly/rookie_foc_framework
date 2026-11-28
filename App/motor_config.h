@@ -44,6 +44,13 @@
 #define MOTOR_MAX_CURRENT_A     3.0f                     // 正常闭环最大目标电流 (A)
 #define MOTOR_MAX_SPEED_RPM     300.0f                   // 最大目标机械转速 (rpm)
 #define MOTOR_OPENLOOP_MAX_V    1.2f                     // 开环测试最大允许电压 (V)
+// 测速滤波与速度/位置环默认参数（保守起步值，安全无超调）
+#define SPEED_LPF_TAU_S         0.005f                   // 差分测速一阶低通时间常数 (s)
+#define SPEED_ACCEL_RPM_S       500.0f                   // 速度目标斜坡加速度 (rpm/s)
+#define SPEED_LOOP_KP           0.015f                   // 速度环比例增益 (A / rpm)
+#define SPEED_LOOP_KI           0.15f                    // 速度环积分增益 (A / (rpm·s))
+#define POS_LOOP_KP             60.0f                    // 位置环比例增益 (rpm / rad)
+#define POS_MAX_SPEED_RPM       120.0f                   // 位置环允许输出的最大转速 (rpm)
 /* ============================================================================
  * 4. 物理级安全保护阈值（对标商业关节电机，只保留必要物理保护）
  * ============================================================================ */
@@ -57,5 +64,5 @@
 #define ENABLE_DEADTIME_COMP    0
 #define ENABLE_COGGING_COMP     0
 #define ENABLE_FLUX_OBSERVER    0
-
+#define ENABLE_DEBUG_VOFA       1                        // 1: 开启 USART3 JustFloat 波形发送
 #endif //ROOKIE_FOC_FRAMEWORK_MOTOR_CONFIG_H

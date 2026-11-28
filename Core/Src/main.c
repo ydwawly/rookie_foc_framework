@@ -32,6 +32,7 @@
 #include "bsp_adc.h"
 #include "bsp_encoder.h"
 #include "motor.h"
+#include "debug_vofa.h"
 /* USER CODE END Includes */
 
 /* Private typedef -----------------------------------------------------------*/
@@ -54,9 +55,12 @@
 /* USER CODE BEGIN PV */
 Motor_t g_motor;
 static volatile bool foc_ready = false;
-// 调试器远程控车命令（上电默认 0 = 停机，改值即可启停，无需反复烧录）
-volatile uint8_t cmd_enable = 0;   // 写 1 启动，写 0 停机，故障后写 2 清除故障
-volatile uint8_t cmd_mode   = 0;   // 0 = 开环强拖(OPENLOOP), 1 = 力矩闭环(TORQUE)
+
+volatile uint8_t cmd_enable = 0;   // 1=启动, 0=停机, 2=清故障
+volatile uint8_t cmd_mode   = 2;   // 0=开环, 1=力矩, 2=速度, 3=位置
+
+static uint32_t last_ui_ms   = 0U;
+static uint32_t last_vofa_ms = 0U;
 /* USER CODE END PV */
 
 /* Private function prototypes -----------------------------------------------*/
@@ -127,6 +131,7 @@ int main(void)
     g_motor.openloop_rpm = 30.0f;   // 开环默认 30 rpm
     g_motor.openloop_uq  = 0.50f;   // 开环默认 0.5V（0.18Ω 绕组下峰值电流约 2.7A，安全）
     g_motor.target_iq    = 0.0f;    // 电流环默认 0A（最安全的零力矩状态）
+    g_motor.target_vel   = 60.0f;   // 速度模式默认 60 rpm
     foc_ready = true;
   /* USER CODE END 2 */
 
@@ -137,29 +142,38 @@ int main(void)
     /* USER CODE END WHILE */
 
     /* USER CODE BEGIN 3 */
-      // 1. 响应调试命令
-      if (cmd_enable == 1U && g_motor.state == MOTOR_STATE_IDLE)
-      {
-          CtrlMode_t m = (cmd_mode == 1U) ? CTRL_MODE_TORQUE : CTRL_MODE_OPENLOOP;
-          if (!Motor_Enable(&g_motor, m))
-              cmd_enable = 0U;   // 条件不满足，自动复位命令
-      }
-      else if (cmd_enable == 0U && g_motor.state == MOTOR_STATE_RUN)
-      {
-          Motor_Disable(&g_motor);
-      }
-      else if (cmd_enable == 2U && g_motor.state == MOTOR_STATE_FAULT)
-      {
-          Motor_ClearFault(&g_motor);
-          cmd_enable = 0U;
-      }
+      uint32_t now = HAL_GetTick();
 
-      // 2. RGB LED 直观指示状态（低电平亮）：绿=IDLE，蓝=RUN，红=FAULT
-      HAL_GPIO_WritePin(LED_G_GPIO_Port, LED_G_Pin, (g_motor.state == MOTOR_STATE_IDLE)  ? GPIO_PIN_RESET : GPIO_PIN_SET);
-      HAL_GPIO_WritePin(LED_B_GPIO_Port, LED_B_Pin, (g_motor.state == MOTOR_STATE_RUN)   ? GPIO_PIN_RESET : GPIO_PIN_SET);
-      HAL_GPIO_WritePin(LED_R_GPIO_Port, LED_R_Pin, (g_motor.state == MOTOR_STATE_FAULT) ? GPIO_PIN_RESET : GPIO_PIN_SET);
+      // 1. 500Hz 非阻塞发送 VOFA+ 波形（每 2ms 一帧）
+      if ((now - last_vofa_ms) >= 2U)
+      {
+          last_vofa_ms = now;
+          Debug_Vofa_Send(&g_motor);
+      }
+      // 2. 100Hz 处理调试指令与 RGB LED 指示
+      if ((now - last_ui_ms) >= 10U)
+      {
+          last_ui_ms = now;
+          if (cmd_enable == 1U && g_motor.state == MOTOR_STATE_IDLE)
+          {
+              CtrlMode_t m = (cmd_mode <= 3U) ? (CtrlMode_t)cmd_mode : CTRL_MODE_SPEED;
+              if (!Motor_Enable(&g_motor, m))
+                  cmd_enable = 0U;
+          }
+          else if (cmd_enable == 0U && g_motor.state == MOTOR_STATE_RUN)
+          {
+              Motor_Disable(&g_motor);
+          }
+          else if (cmd_enable == 2U && g_motor.state == MOTOR_STATE_FAULT)
+          {
+              Motor_ClearFault(&g_motor);
+              cmd_enable = 0U;
+          }
 
-      HAL_Delay(10);
+          HAL_GPIO_WritePin(LED_G_GPIO_Port, LED_G_Pin, (g_motor.state == MOTOR_STATE_IDLE)  ? GPIO_PIN_RESET : GPIO_PIN_SET);
+          HAL_GPIO_WritePin(LED_B_GPIO_Port, LED_B_Pin, (g_motor.state == MOTOR_STATE_RUN)   ? GPIO_PIN_RESET : GPIO_PIN_SET);
+          HAL_GPIO_WritePin(LED_R_GPIO_Port, LED_R_Pin, (g_motor.state == MOTOR_STATE_FAULT) ? GPIO_PIN_RESET : GPIO_PIN_SET);
+      }
   }
   /* USER CODE END 3 */
 }

@@ -56,7 +56,7 @@ void FOC_SVPWM(float u_alpha, float u_beta, float vbus, float duty_margin,float 
 {
     if (vbus < 1.0f)
     {
-        *da = *db = *dc = 0.0f;
+        *da = *db = *dc = 0.5f;
         return;
     }
     // 1. 圆形电压限幅：保留占空比余量，确保线性调制不失真

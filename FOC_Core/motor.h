@@ -45,6 +45,7 @@ typedef struct Motor_s {
     float total_pos;        // 多圈连续位置 (rad，第 3 步使用)
 
     /* ---- 3. FOC 中间过程量（调试器/VOFA 一览无余） ---- */
+    float vel_ref;          // 经过斜坡限幅后的当前速度给定 (rpm)
     float id, iq;           // 实测 dq 电流 (A)
     float ud, uq;           // 控制器输出 dq 电压 (V)
     float u_alpha, u_beta;  // 反 Park 后的 αβ 电压 (V)
@@ -55,6 +56,8 @@ typedef struct Motor_s {
     PID_t pid_iq;
     PID_t pid_speed;
     PID_t pid_pos;
+    float prev_mech_angle;  // 上一 1ms 周期的机械角，用于解绕测速
+    bool  pos_inited;       // 首帧基准标志
 } Motor_t;
 
 /** @brief 初始化电机结构体，按 Rs/Ld/Lq 和目标带宽自动整定电流环 PI。 */
