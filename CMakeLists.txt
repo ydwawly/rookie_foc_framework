@@ -35,17 +35,20 @@ add_compile_options(-ffunction-sections -fdata-sections -fno-common -fmessage-le
 # Enable assembler files preprocessing
 add_compile_options($<$<COMPILE_LANGUAGE:ASM>:-x$<SEMICOLON>assembler-with-cpp>)
 
-if ("${CMAKE_BUILD_TYPE}" STREQUAL "Release")
-    add_compile_options(-O2)
+if ("${CMAKE_BUILD_TYPE}" STREQUAL "Release"
+        OR "${CMAKE_BUILD_TYPE}" STREQUAL "RelWithDebInfo")
 
-elseif ("${CMAKE_BUILD_TYPE}" STREQUAL "RelWithDebInfo")
-    add_compile_options(-O2 -g)
+    add_compile_options(-O2 -g -fno-math-errno -flto)
+    add_link_options(-flto)
 
 elseif ("${CMAKE_BUILD_TYPE}" STREQUAL "MinSizeRel")
-    add_compile_options(-Os)
+
+    add_compile_options(-Os -fno-math-errno)
 
 else ()
+
     add_compile_options(-Og -g)
+
 endif ()
 
 include_directories(Core/Inc Drivers/STM32G4xx_HAL_Driver/Inc Drivers/STM32G4xx_HAL_Driver/Inc/Legacy Drivers/CMSIS/Device/ST/STM32G4xx/Include Drivers/CMSIS/Include
@@ -57,26 +60,36 @@ include_directories(Core/Inc Drivers/STM32G4xx_HAL_Driver/Inc Drivers/STM32G4xx_
 
 add_definitions(-DDEBUG -DUSE_HAL_DRIVER -DSTM32G431xx)
 
-file(GLOB_RECURSE SOURCES "Core/*.*" "Drivers/*.*" "BSP/*.c" "App/*.c" "FOC_Core/*.c" "Addons/*.c")
-
+# CubeMX 自动生成的源文件
+file(GLOB_RECURSE SOURCES CONFIGURE_DEPENDS "Core/*.c" "Core/*.s" "Drivers/*.c" "Drivers/*.s")
 set(LINKER_SCRIPT ${CMAKE_SOURCE_DIR}/STM32G431RBTX_FLASH.ld)
 
 add_link_options(-Wl,-gc-sections,--print-memory-usage,-Map=${PROJECT_BINARY_DIR}/${PROJECT_NAME}.map)
 add_link_options(-mcpu=cortex-m4 -mthumb -mthumb-interwork)
 add_link_options(-T ${LINKER_SCRIPT})
-
+add_link_options(-Wl,--no-warn-rwx-segments)
 add_executable(${PROJECT_NAME}.elf ${SOURCES} ${LINKER_SCRIPT})
 # ==================== User Sources ====================
 target_sources(${PROJECT_NAME}.elf PRIVATE
+        # BSP
         BSP/bsp_adc.c
         BSP/bsp_encoder.c
         BSP/bsp_pwm.c
+
+        # FOC Core
         FOC_Core/foc_math.c
         FOC_Core/motor.c
         FOC_Core/pid.c
         FOC_Core/protect.c
+
+        # Addons
         Addons/debug_vofa.c
         Addons/calib_zero.c
+        Addons/comp_deadtime.c
+        Addons/identify_rl.c
+        Addons/comp_motor.c
+        Addons/identify_flux.c
+        Addons/motor_calib.c
 )
 set(HEX_FILE ${PROJECT_BINARY_DIR}/${PROJECT_NAME}.hex)
 set(BIN_FILE ${PROJECT_BINARY_DIR}/${PROJECT_NAME}.bin)

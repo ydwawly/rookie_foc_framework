@@ -1,17 +1,34 @@
-//
-// Created by Administrator on 2026/11/28.
-//
+/**
+  ******************************************************************************
+  * @file    debug_vofa.h
+  * @brief   VOFA+ 上位机波形调试对外接口。
+  *          通过 USART3 DMA 非阻塞发送 JustFloat 帧，8 通道波形实时观测。
+  ******************************************************************************
+  */
 
+/* Define to prevent recursive inclusion -------------------------------------*/
 #ifndef ROOKIE_FOC_FRAMEWORK_DEBUG_VOFA_H
 #define ROOKIE_FOC_FRAMEWORK_DEBUG_VOFA_H
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/* Includes ------------------------------------------------------------------*/
 #include "motor.h"
 
-/**
- * @brief 通过 USART3 DMA 发送一帧 VOFA+ JustFloat 波形数据（非阻塞，忙则跳过）。
- * @note  通道顺序：[0]vel_ref [1]speed_rpm [2]target_iq [3]iq
- *                  [4]id      [5]target_pos [6]total_pos [7]vbus
- */
+/* Exported functions --------------------------------------------------------*/
+/** @defgroup DEBUG_VOFA_Exported_Functions VOFA 调试对外接口
+  * @brief    函数详细说明见 debug_vofa.c 定义处
+  * @{
+  */
 void Debug_Vofa_Send(const Motor_t *m);
+/**
+  * @}
+  */
 
-#endif //ROOKIE_FOC_FRAMEWORK_DEBUG_VOFA_H
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* ROOKIE_FOC_FRAMEWORK_DEBUG_VOFA_H */

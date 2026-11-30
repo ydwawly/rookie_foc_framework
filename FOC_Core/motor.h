@@ -1,80 +1,147 @@
-//
-// Created by Administrator on 2026/11/28.
-//
+/**
+  ******************************************************************************
+  * @file    motor.h
+  * @brief   电机控制核心模块对外接口。
+  *          定义电机状态机、控制模式、校准任务与 Motor_t 总控结构体，
+  *          提供双节拍控制入口：
+  *           + 20kHz 快环：采样 → 保护 → 校准/电流闭环 → 死区补偿 → SVPWM
+  *           + 1kHz 慢环：测速 → 保护 → 位置环 → 速度环 → 前馈叠加
+  *           + 状态管理：使能/停机/急停/清故障（关中断原子切换）
+  *           + 校准任务：零位 / RL / 磁链 / 一键全套
+  ******************************************************************************
+  */
 
+/* Define to prevent recursive inclusion -------------------------------------*/
 #ifndef ROOKIE_FOC_FRAMEWORK_MOTOR_H
 #define ROOKIE_FOC_FRAMEWORK_MOTOR_H
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/* Includes ------------------------------------------------------------------*/
 #include "pid.h"
 #include "protect.h"
 #include <stdbool.h>
 #include <stdint.h>
+#include "foc_math.h"
 
-typedef enum {
-    MOTOR_STATE_IDLE = 0,   // 停机待命（PWM 关断）
-    MOTOR_STATE_CALIB,      // 校准模式（阶段二接入）
-    MOTOR_STATE_RUN,        // 正常运行
-    MOTOR_STATE_FAULT       // 故障保护锁存（PWM 关断）
+/* Exported types ------------------------------------------------------------*/
+/**
+  * @brief 电机运行状态
+  */
+typedef enum
+{
+    MOTOR_STATE_IDLE = 0, /*!< 停机待命状态：PWM 关断，无输出 */
+    MOTOR_STATE_CALIB, /*!< 校准/辨识模式：执行参数校准与辨识任务 */
+    MOTOR_STATE_RUN, /*!< 正常运行状态：执行闭环控制 */
+    MOTOR_STATE_FAULT /*!< 故障保护锁存状态：触发保护后锁存，PWM 关断，需手动清故障 */
 } MotorState_t;
 
-typedef enum {
-    CTRL_MODE_OPENLOOP = 0, // 开环电压强拖（验证硬件与转向）
-    CTRL_MODE_TORQUE,       // 电流/力矩闭环 (Id=0, Iq=target_iq)
-    CTRL_MODE_SPEED,        // 速度闭环（第 3 步接入）
-    CTRL_MODE_POSITION      // 位置闭环（第 3 步接入）
+/**
+  * @brief 控制模式
+  */
+typedef enum
+{
+    CTRL_MODE_OPENLOOP = 0, /*!< 开环电压强拖：开环施加电压拖动转子，无需编码器 */
+    CTRL_MODE_TORQUE, /*!< 电流/转矩闭环：d/q 轴电流指令直接给定，Id=0 控制 */
+    CTRL_MODE_SPEED, /*!< 速度闭环：外环速度 PI，内环电流 PI */
+    CTRL_MODE_POSITION /*!< 位置闭环：外环位置 PI，中环速度 PI，内环电流 PI */
 } CtrlMode_t;
 
-typedef struct Motor_s {
-    /* ---- 1. 状态与目标指令 ---- */
-    volatile MotorState_t state;
-    volatile CtrlMode_t   mode;
-    volatile uint16_t     fault_code;
-    int8_t  encoder_sign;   // 编码器方向 (+1/-1)，上电取默认宏，校准后自动更新
-    float   elec_zero;      // 电角度零位 (rad)，上电取默认宏，校准后自动更新
+/**
+  * @brief 校准任务类型
+  */
+typedef enum
+{
+    CALIB_NONE = 0, /*!< 无校准任务 */
+    CALIB_ZERO, /*!< 零位校准：电零位、编码器方向与极对数辨识 */
+    CALIB_RL, /*!< 静态 RL 辨识：静止状态下测量相电阻 Rs、d/q 轴电感 Ld/Lq */
+    CALIB_FLUX, /*!< 旋转磁链辨识：双速差分法测量永磁磁链 ψf */
+    CALIB_ALL /*!< 一键全套校准：串行执行 ZERO → RL → FLUX 全流程 */
+} CalibTask_t;
 
-    float openloop_rpm;     // 开环目标机械转速 (rpm)
-    float openloop_uq;      // 开环目标 q 轴电压 (V)
-    float target_iq;        // 电流环目标 Iq (A)
-    float target_vel;       // 速度环目标转速 (rpm，第 3 步使用)
-    float target_pos;       // 位置环目标位置 (rad，第 3 步使用)
+/**
+  * @brief 校准执行状态
+  */
+typedef enum
+{
+    CALIB_IDLE = 0, /*!< 校准空闲 */
+    CALIB_RUNNING, /*!< 校准运行中 */
+    CALIB_OK, /*!< 校准成功 */
+    CALIB_ERR /*!< 校准失败 */
+} CalibStatus_t;
 
-    /* ---- 2. 传感器实时反馈（只读观察区） ---- */
-    float ia, ib, ic;       // 三相实测电流 (A)
-    float vbus;             // 母线电压 (V)
-    float mech_angle;       // 编码器单圈机械角 [0, 2π) (rad)
-    float elec_angle;       // 当前使用的电角度 [0, 2π) (rad)
-    float speed_rpm;        // 实测机械转速 (rpm，第 3 步使用)
-    float total_pos;        // 多圈连续位置 (rad，第 3 步使用)
+/**
+  * @brief 电机总控结构体：状态、参数、反馈、中间量与控制器集中管理，
+  *        调试器/VOFA 可一览无余。
+  */
+typedef struct Motor_s
+{
+    /* ---- 1. 运行状态与电机本体参数 ---- */
+    volatile MotorState_t state; /*!< 电机运行状态（volatile 保证中断与主循环可见） */
+    volatile CtrlMode_t mode; /*!< 当前控制模式 */
+    volatile uint16_t fault_code; /*!< 故障码，记录触发保护的具体原因 */
+    int8_t encoder_sign; /*!< 编码器方向系数：+1 或 -1 */
+    float elec_zero; /*!< 电零位偏移 (rad)，机械角转电角度的基准偏移 */
+    float rs, ld, lq; /*!< 电机本体参数：相电阻(Ω)、d 轴电感(H)、q 轴电感(H) */
+    float flux_linkage; /*!< 永磁体磁链幅值 (Wb) */
 
-    /* ---- 3. FOC 中间过程量（调试器/VOFA 一览无余） ---- */
-    float vel_ref;          // 经过斜坡限幅后的当前速度给定 (rpm)
-    float id, iq;           // 实测 dq 电流 (A)
-    float ud, uq;           // 控制器输出 dq 电压 (V)
-    float u_alpha, u_beta;  // 反 Park 后的 αβ 电压 (V)
-    float duty_a, duty_b, duty_c;
+    float openloop_rpm; /*!< 开环模式目标转速 (rpm) */
+    float openloop_uq; /*!< 开环模式 q 轴电压幅值 (V) */
+    float target_id; /*!< d 轴电流目标值 (A) */
+    float target_iq; /*!< q 轴电流目标值 (A) */
+    float target_vel; /*!< 目标转速 (rpm) */
+    float target_pos; /*!< 目标位置 (rad) */
 
-    /* ---- 4. 三环通用 PI 实例 ---- */
-    PID_t pid_id;
-    PID_t pid_iq;
-    PID_t pid_speed;
-    PID_t pid_pos;
-    float prev_mech_angle;  // 上一 1ms 周期的机械角，用于解绕测速
-    bool  pos_inited;       // 首帧基准标志
+    /* ---- 2. 传感器实时反馈数据 ---- */
+    float ia, ib, ic; /*!< 三相电流采样值 (A) */
+    float vbus; /*!< 母线电压采样值 (V) */
+    FOC_Modulation_t modulation; /*!< SVPWM 调制预计算参数，随母线电压在慢环刷新 */
+    float mech_angle; /*!< 机械角度 (rad)，编码器原始值经线性化修正后 */
+    float elec_angle; /*!< 电角度 (rad)，机械角换算得到 */
+    float speed_rpm; /*!< 机械转速 (rpm) */
+    float total_pos; /*!< 累计总位置 (rad)，无环绕累计，用于长时角速度计算 */
+
+    /* ---- 3. FOC 运算中间变量 ---- */
+    float vel_ref; /*!< 速度环输出的转速指令 (rpm)，带斜坡平滑 */
+    float id, iq; /*!< d/q 轴电流反馈值 (A)，Park 变换输出 */
+    float ud, uq; /*!< d/q 轴电压指令 (V)，电流环 PI 输出 */
+    float u_alpha, u_beta; /*!< α/β 轴电压指令 (V)，反 Park 变换输出 */
+    float u_eff_alpha, u_eff_beta; /*!< α/β 轴定子有效施加电压（去死区、含饱和） (V) */
+    float duty_a, duty_b, duty_c; /*!< 三相 PWM 占空比（0~1），SVPWM 输出 */
+
+    /* ---- 4. 三环 PID 控制器与测速历史 ---- */
+    PID_t pid_id; /*!< d 轴电流环 PID 控制器 */
+    PID_t pid_iq; /*!< q 轴电流环 PID 控制器 */
+    PID_t pid_speed; /*!< 速度环 PID 控制器 */
+    PID_t pid_pos; /*!< 位置环 PID 控制器 */
+    float prev_mech_angle; /*!< 上一帧机械角度，用于差分测速 */
+    bool pos_inited; /*!< 位置初始化标志：首次采样后置位，避免测速跳变 */
 } Motor_t;
 
-/** @brief 初始化电机结构体，按 Rs/Ld/Lq 和目标带宽自动整定电流环 PI。 */
+/* Exported functions --------------------------------------------------------*/
+/** @defgroup MOTOR_Exported_Functions 电机控制对外接口
+  * @brief    函数详细说明见 motor.c 定义处
+  * @{
+  */
 void Motor_Init(Motor_t *m);
-/** @brief 安全启动指定模式（母线不在正常范围或有未清故障时拒绝启动）。 */
+void Motor_UpdateCurrentPI(Motor_t *m);
+void Motor_ResetControllers(Motor_t *m);
 bool Motor_Enable(Motor_t *m, CtrlMode_t mode);
-/** @brief 正常停机：立即关断门极驱动并复位控制器。 */
 void Motor_Disable(Motor_t *m);
-/** @brief 紧急停机并进入 FAULT 态（由保护模块触发）。 */
 void Motor_EmergencyStop(Motor_t *m);
-/** @brief 确认安全后清除故障，回到 IDLE（不自动重启）。 */
 bool Motor_ClearFault(Motor_t *m);
-/** @brief 20kHz ADC 注入中断入口：完成整条 FOC 电流闭环。 */
+bool Motor_StartCalib(Motor_t *m, CalibTask_t task);
+void Motor_ProcessCalibration(Motor_t *m);
 void Motor_FastLoop_20kHz(Motor_t *m);
-/** @brief 1kHz TIM2 中断入口：更新母线、慢环保护（第 3 步加入速度/位置环）。 */
 void Motor_SlowLoop_1kHz(Motor_t *m);
-bool Motor_StartCalib(Motor_t *m);
-#endif //ROOKIE_FOC_FRAMEWORK_MOTOR_H
+/**
+  * @}
+  */
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* ROOKIE_FOC_FRAMEWORK_MOTOR_H */

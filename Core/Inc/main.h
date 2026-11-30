@@ -53,7 +53,8 @@ extern "C" {
 void Error_Handler(void);
 
 /* USER CODE BEGIN EFP */
-
+void App_OnAdcInjectedIRQ(void);
+void App_OnAdcFatal(void);
 /* USER CODE END EFP */
 
 /* Private defines -----------------------------------------------------------*/
