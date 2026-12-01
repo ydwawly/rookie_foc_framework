@@ -3,6 +3,7 @@
   ******************************************************************************
   * @file           : main.c
   * @brief          : Main program body
+  * @note           : USART1、KEY1/KEY2、DRV_D_EN 为板载预留硬件外设，当前未使用。
   ******************************************************************************
   * @attention
   *
@@ -37,7 +38,21 @@
 
 /* Private typedef -----------------------------------------------------------*/
 /* USER CODE BEGIN PTD */
+/**
+  * @brief 上位机/Live Watch 调试命令字（紧缩为 1 字节，与 SWD 自动化脚本完全兼容）
+  */
+typedef enum __attribute__((packed))
+{
+    APP_CMD_STOP = 0,        /*!< 0: 停机 */
+    APP_CMD_START = 1,       /*!< 1: 按 cmd_mode 启动运行 */
+    APP_CMD_CLEAR_FAULT = 2, /*!< 2: 清除故障锁存 */
+    APP_CMD_CALIB_ZERO = 3,  /*!< 3: 电零位与方向校准 */
+    APP_CMD_CALIB_RL = 4,    /*!< 4: 相电阻与电感辨识 */
+    APP_CMD_CALIB_FLUX = 5,  /*!< 5: 永磁磁链辨识 */
+    APP_CMD_CALIB_ALL = 6    /*!< 6: 一键全套串行校准 */
+} AppCmd_t;
 
+_Static_assert(sizeof(AppCmd_t) == 1U, "AppCmd_t must be 1 byte for SWD compatibility");
 /* USER CODE END PTD */
 
 /* Private define ------------------------------------------------------------*/
@@ -54,20 +69,20 @@
 
 /* USER CODE BEGIN PV */
 Motor_t motor; /*!< 全局电机对象 */
-static volatile bool foc_ready = false; /*!< FOC 就绪标志：初始化完成后中断才允许进入电机控制 */
+static volatile bool foc_ready = false; /*!< FOC 就绪标志：初始化完成后中断才允许进入控制 */
 
-volatile uint8_t cmd_enable = 0; /*!< 上位机命令字：1=启动，0=停机，2=清故障，3~6=校准任务 */
-volatile uint8_t cmd_mode = 2; /*!< 控制模式命令：0=开环，1=力矩，2=速度，3=位置 */
+volatile AppCmd_t cmd_enable = APP_CMD_STOP; /*!< 调试命令字：见 AppCmd_t */
+volatile uint8_t cmd_mode = CTRL_MODE_SPEED; /*!< 控制模式：0=开环，1=力矩，2=速度，3=位置，4=真无感 */
 
 static uint32_t last_ui_ms = 0U; /*!< 上次 UI 处理时刻 (ms) */
 static uint32_t last_vofa_ms = 0U; /*!< 上次 VOFA+ 发送时刻 (ms) */
-static MotorState_t prev_state = MOTOR_STATE_IDLE; /*!< 上一轮电机状态，用于命令字自动复位 */
+static MotorState_t prev_state = MOTOR_STATE_IDLE; /*!< 上一轮状态，用于命令字自动复位 */
 /* USER CODE END PV */
 
 /* Private function prototypes -----------------------------------------------*/
 void SystemClock_Config(void);
 /* USER CODE BEGIN PFP */
-
+static void App_PollUi_100Hz(void);
 /* USER CODE END PFP */
 
 /* Private user code ---------------------------------------------------------*/
@@ -85,23 +100,18 @@ int main(void)
 
   /* USER CODE END 1 */
 
-  /* MCU Configuration--------------------------------------------------------*/
-
-  /* Reset of all peripherals, Initializes the Flash interface and the Systick. */
   HAL_Init();
 
   /* USER CODE BEGIN Init */
 
   /* USER CODE END Init */
 
-  /* Configure the system clock */
   SystemClock_Config();
 
   /* USER CODE BEGIN SysInit */
 
   /* USER CODE END SysInit */
 
-  /* Initialize all configured peripherals */
   MX_GPIO_Init();
   MX_DMA_Init();
   MX_ADC2_Init();
@@ -111,33 +121,30 @@ int main(void)
   MX_USART1_UART_Init();
   MX_USART3_UART_Init();
   /* USER CODE BEGIN 2 */
-    /* 1. 初始化编码器片选与 PWM 定时器（驱动引脚仍关闭，安全） */
+    /* 1. 初始化编码器片选与 PWM 定时器（驱动使能引脚仍关闭，安全） */
     Bsp_Encoder_Init();
     Bsp_PWM_Init();
 
     /* 2. 启动 1kHz TIM2（同时给 ADC2 常规组提供硬件触发） */
     HAL_TIM_Base_Start_IT(&htim2);
 
-    /* 3. 启动 ADC2 并完成 512 点零电流偏置校准（依赖 TIM1_CH4 触发） */
+    /* 3. 等待母线稳定后启动 ADC2，完成 2048 点零电流偏置校准 */
+    HAL_Delay(20);
     if (!Bsp_ADC_Init())
     {
-        /* 校准失败点亮红灯（LED 低电平有效） */
         HAL_GPIO_WritePin(LED_R_GPIO_Port, LED_R_Pin, GPIO_PIN_RESET);
         Error_Handler();
     }
 
-    /* 4. 硬件层自检通过，点亮绿灯 */
+    /* 4. 硬件自检通过，点亮绿灯 */
     HAL_GPIO_WritePin(LED_G_GPIO_Port, LED_G_Pin, GPIO_PIN_RESET);
 
-    /* 等待母线电压稳定（防止刚上电电容未充饱） */
-    HAL_Delay(20);
-
-    /* 初始化 FOC 核心，设置保守的默认测试参数 */
+    /* 5. 初始化 FOC 核心并设置保守的默认测试参数 */
     Motor_Init(&motor);
     motor.openloop_rpm = 30.0f; /*!< 开环默认 30 rpm */
-    motor.openloop_uq = 0.50f; /*!< 开环默认 0.5V（0.18Ω 绕组下峰值电流约 2.7A，安全） */
-    motor.target_iq = 0.0f; /*!< 电流环默认 0A（最安全的零力矩状态） */
-    motor.target_vel = 60.0f; /*!< 速度模式默认 60 rpm */
+    motor.openloop_uq = 0.50f;  /*!< 开环默认 0.5V，安全限流 */
+    motor.target_iq = 0.0f;     /*!< 电流环默认 0A */
+    motor.target_vel = 60.0f;   /*!< 速度模式默认 60 rpm */
 
     /* 内存屏障：确保参数初始化先于 foc_ready 对中断可见 */
     __DMB();
@@ -151,87 +158,23 @@ int main(void)
     /* USER CODE END WHILE */
 
     /* USER CODE BEGIN 3 */
-      /* 校准离线解算（大计算量浮点运算在主循环执行） */
+      /* 1. 校准离线解算（大计算量浮点运算在主循环执行） */
       Motor_ProcessCalibration(&motor);
+
       uint32_t now = HAL_GetTick();
 
-      /* 1. 500Hz 非阻塞发送 VOFA+ 波形（每 2ms 一帧） */
+      /* 2. 500Hz 非阻塞发送 VOFA+ 波形 */
       if ((now - last_vofa_ms) >= 2U)
       {
           last_vofa_ms = now;
           Debug_Vofa_Send(&motor);
       }
 
-      /* 2. 100Hz 处理调试指令与 RGB LED 指示 */
+      /* 3. 100Hz 轮询调试命令字并刷新 RGB 状态灯 */
       if ((now - last_ui_ms) >= 10U)
       {
           last_ui_ms = now;
-
-          /* 快照当前状态：本轮 UI 判断统一口径，避免中途被中断改变 */
-          MotorState_t cur_state = motor.state;
-
-          /* 校准自然结束或运行中触发故障时，自动复位命令字，防止反复重入 */
-          if (prev_state == MOTOR_STATE_CALIB && cur_state != MOTOR_STATE_CALIB)
-          {
-              cmd_enable = 0U;
-          }
-          if (prev_state == MOTOR_STATE_RUN && cur_state == MOTOR_STATE_FAULT)
-          {
-              cmd_enable = 0U;
-          }
-
-          /* 命令字分发：启动 / 停机 / 清故障 / 校准任务；
-             next_prev_state 记录动作后的预期状态，防止下一轮误判"自然结束" */
-          MotorState_t next_prev_state = cur_state;
-          if (cmd_enable == 1U && cur_state == MOTOR_STATE_IDLE)
-          {
-              CtrlMode_t m = (cmd_mode <= 3U) ? (CtrlMode_t)cmd_mode : CTRL_MODE_SPEED;
-              if (Motor_Enable(&motor, m))
-              {
-                  next_prev_state = MOTOR_STATE_RUN;
-              }
-              else
-              {
-                  cmd_enable = 0U;
-              }
-          }
-          else if (cmd_enable == 0U &&
-                   (cur_state == MOTOR_STATE_RUN || cur_state == MOTOR_STATE_CALIB))
-          {
-              Motor_Disable(&motor);
-              next_prev_state = motor.state;
-          }
-          else if (cmd_enable == 2U && cur_state == MOTOR_STATE_FAULT)
-          {
-              Motor_ClearFault(&motor);
-              cmd_enable = 0U;
-              next_prev_state = motor.state;
-          }
-          else if (cmd_enable >= 3U && cmd_enable <= 6U && cur_state == MOTOR_STATE_IDLE)
-          {
-              /* 3=零位, 4=Rs/Ld/Lq, 5=磁链, 6=全部串行 */
-              static const CalibTask_t k_tasks[] = { CALIB_ZERO, CALIB_RL, CALIB_FLUX, CALIB_ALL };
-              if (Motor_StartCalib(&motor, k_tasks[cmd_enable - 3U]))
-              {
-                  next_prev_state = MOTOR_STATE_CALIB;
-              }
-              else
-              {
-                  cmd_enable = 0U;
-              }
-          }
-
-          prev_state = next_prev_state;
-
-          /* LED 指示（低电平点亮）：绿=空闲/校准，蓝=运行/校准，红=故障；快照保证三灯同帧一致 */
-          MotorState_t led_state = motor.state;
-          bool is_idle = (led_state == MOTOR_STATE_IDLE);
-          bool is_run = (led_state == MOTOR_STATE_RUN);
-          bool is_calib = (led_state == MOTOR_STATE_CALIB);
-          bool is_fault = (led_state == MOTOR_STATE_FAULT);
-          HAL_GPIO_WritePin(LED_G_GPIO_Port, LED_G_Pin, (is_idle || is_calib) ? GPIO_PIN_RESET : GPIO_PIN_SET);
-          HAL_GPIO_WritePin(LED_B_GPIO_Port, LED_B_Pin, (is_run || is_calib) ? GPIO_PIN_RESET : GPIO_PIN_SET);
-          HAL_GPIO_WritePin(LED_R_GPIO_Port, LED_R_Pin, is_fault ? GPIO_PIN_RESET : GPIO_PIN_SET);
+          App_PollUi_100Hz();
       }
   }
   /* USER CODE END 3 */
@@ -246,13 +189,8 @@ void SystemClock_Config(void)
   RCC_OscInitTypeDef RCC_OscInitStruct = {0};
   RCC_ClkInitTypeDef RCC_ClkInitStruct = {0};
 
-  /** Configure the main internal regulator output voltage
-  */
   HAL_PWREx_ControlVoltageScaling(PWR_REGULATOR_VOLTAGE_SCALE1_BOOST);
 
-  /** Initializes the RCC Oscillators according to the specified parameters
-  * in the RCC_OscInitTypeDef structure.
-  */
   RCC_OscInitStruct.OscillatorType = RCC_OSCILLATORTYPE_HSE;
   RCC_OscInitStruct.HSEState = RCC_HSE_ON;
   RCC_OscInitStruct.PLL.PLLState = RCC_PLL_ON;
@@ -267,8 +205,6 @@ void SystemClock_Config(void)
     Error_Handler();
   }
 
-  /** Initializes the CPU, AHB and APB buses clocks
-  */
   RCC_ClkInitStruct.ClockType = RCC_CLOCKTYPE_HCLK|RCC_CLOCKTYPE_SYSCLK
                               |RCC_CLOCKTYPE_PCLK1|RCC_CLOCKTYPE_PCLK2;
   RCC_ClkInitStruct.SYSCLKSource = RCC_SYSCLKSOURCE_PLLCLK;
@@ -284,57 +220,98 @@ void SystemClock_Config(void)
 
 /* USER CODE BEGIN 4 */
 /**
-  * @brief  20kHz ADC 注入转换完成处理入口。
-  * @retval None
+  * @brief  100Hz 处理上位机调试命令字并更新 RGB 状态指示灯。
+  */
+static void App_PollUi_100Hz(void)
+{
+    MotorState_t cur_state = motor.state;
+
+    /* 校准自然结束或运行中触发故障时，自动复位命令字，防止反复重入 */
+    if ((prev_state == MOTOR_STATE_CALIB && cur_state != MOTOR_STATE_CALIB) || (prev_state == MOTOR_STATE_RUN && cur_state == MOTOR_STATE_FAULT))
+    {
+        cmd_enable = APP_CMD_STOP;
+    }
+
+    AppCmd_t cmd = cmd_enable; /* 本轮统一快照，防止 SWD 并发改写导致跨分支或数组下标撕裂 */
+
+    MotorState_t next_prev_state = cur_state;
+    if (cmd == APP_CMD_START && cur_state == MOTOR_STATE_IDLE)
+    {
+        CtrlMode_t m = (cmd_mode <= (uint8_t)CTRL_MODE_SENSORLESS) ? (CtrlMode_t)cmd_mode : CTRL_MODE_SPEED;
+        if (Motor_Enable(&motor, m))
+        {
+            next_prev_state = MOTOR_STATE_RUN;
+        }
+        else
+        {
+            cmd_enable = APP_CMD_STOP;
+        }
+    }
+    else if (cmd == APP_CMD_STOP && (cur_state == MOTOR_STATE_RUN || cur_state == MOTOR_STATE_CALIB))
+    {
+        Motor_Disable(&motor);
+        next_prev_state = motor.state;
+    }
+    else if (cmd == APP_CMD_CLEAR_FAULT && cur_state == MOTOR_STATE_FAULT)
+    {
+        Motor_ClearFault(&motor);
+        cmd_enable = APP_CMD_STOP;
+        next_prev_state = motor.state;
+    }
+    else if (cmd >= APP_CMD_CALIB_ZERO && cmd <= APP_CMD_CALIB_ALL && cur_state == MOTOR_STATE_IDLE)
+    {
+        static const CalibTask_t k_tasks[] = { CALIB_ZERO, CALIB_RL, CALIB_FLUX, CALIB_ALL };
+        if (Motor_StartCalib(&motor, k_tasks[(uint8_t)cmd - (uint8_t)APP_CMD_CALIB_ZERO]))
+        {
+            next_prev_state = MOTOR_STATE_CALIB;
+        }
+        else
+        {
+            cmd_enable = APP_CMD_STOP;
+        }
+    }
+
+    prev_state = next_prev_state;
+
+    /* LED 指示（低电平点亮）：绿=空闲/校准，蓝=运行/校准，红=故障 */
+    MotorState_t led_state = motor.state;
+    bool is_idle  = (led_state == MOTOR_STATE_IDLE);
+    bool is_run   = (led_state == MOTOR_STATE_RUN);
+    bool is_calib = (led_state == MOTOR_STATE_CALIB);
+    bool is_fault = (led_state == MOTOR_STATE_FAULT);
+    HAL_GPIO_WritePin(LED_G_GPIO_Port, LED_G_Pin, (is_idle || is_calib) ? GPIO_PIN_RESET : GPIO_PIN_SET);
+    HAL_GPIO_WritePin(LED_B_GPIO_Port, LED_B_Pin, (is_run || is_calib) ? GPIO_PIN_RESET : GPIO_PIN_SET);
+    HAL_GPIO_WritePin(LED_R_GPIO_Port, LED_R_Pin, is_fault ? GPIO_PIN_RESET : GPIO_PIN_SET);
+}
+
+/**
+  * @brief  20kHz ADC 注入转换完成入口（由 stm32g4xx_it.c 的 ADC1_2_IRQHandler 直接调用）。
   */
 void App_OnAdcInjectedIRQ(void)
 {
-    /* 读取 ADC 注入组，保留上电零偏校准功能 */
     Bsp_ADC_OnInjectedIRQ();
 
-    /* 初始化完成后才执行 FOC */
     if (foc_ready)
     {
         Motor_FastLoop_20kHz(&motor);
     }
 
-    /* 非阻塞发起下一帧编码器读取 */
     Bsp_Encoder_TriggerRead();
 }
 
 /**
-  * @brief  ADC2 注入组转换完成回调：保留 HAL 回调接口，转发到应用入口。
-  * @param  hadc 触发回调的 ADC 句柄
-  * @retval None
-  */
-void HAL_ADCEx_InjectedConvCpltCallback(ADC_HandleTypeDef *hadc)
-{
-    if (hadc->Instance == ADC2)
-    {
-        App_OnAdcInjectedIRQ();
-    }
-}
-
-/**
-  * @brief  ADC 严重异常处理：关断功率级并停止系统。
-  * @retval None
-  * @note   当前采用复位后才能恢复的保守策略
+  * @brief  ADC 严重异常处理：关断功率级并停机（保守策略，需复位恢复）。
   */
 void App_OnAdcFatal(void)
 {
     __disable_irq();
-
     Bsp_PWM_Disable();
-
     foc_ready = false;
-
     Error_Handler();
 }
 
 /**
-  * @brief  ADC DMA 或 HAL 异常回调：ADC2 异常按致命故障处理。
-  * @param  hadc 触发回调的 ADC 句柄
-  * @retval None
+  * @brief  ADC DMA 异常回调（DMA1_Channel1 错误中断经 HAL_DMA_IRQHandler 触发）。
   */
 void HAL_ADC_ErrorCallback(ADC_HandleTypeDef *hadc)
 {
@@ -345,9 +322,7 @@ void HAL_ADC_ErrorCallback(ADC_HandleTypeDef *hadc)
 }
 
 /**
-  * @brief  定时器溢出回调：TIM2 提供 1kHz FOC 慢环入口。
-  * @param  htim 触发回调的定时器句柄
-  * @retval None
+  * @brief  TIM2 1kHz 溢出回调：FOC 慢环入口。
   */
 void HAL_TIM_PeriodElapsedCallback(TIM_HandleTypeDef *htim)
 {
@@ -356,7 +331,6 @@ void HAL_TIM_PeriodElapsedCallback(TIM_HandleTypeDef *htim)
         Motor_SlowLoop_1kHz(&motor);
     }
 }
-
 /* USER CODE END 4 */
 
 /**
@@ -366,7 +340,6 @@ void HAL_TIM_PeriodElapsedCallback(TIM_HandleTypeDef *htim)
 void Error_Handler(void)
 {
   /* USER CODE BEGIN Error_Handler_Debug */
-  /* User can add his own implementation to report the HAL error return state */
   __disable_irq();
   while (1)
   {
@@ -375,18 +348,9 @@ void Error_Handler(void)
 }
 
 #ifdef  USE_FULL_ASSERT
-/**
-  * @brief  Reports the name of the source file and the source line number
-  *         where the assert_param error has occurred.
-  * @param  file: pointer to the source file name
-  * @param  line: assert_param error line source number
-  * @retval None
-  */
 void assert_failed(uint8_t *file, uint32_t line)
 {
   /* USER CODE BEGIN 6 */
-  /* User can add his own implementation to report the file name and line number,
-     ex: printf("Wrong parameters value: file %s on line %d\r\n", file, line) */
   /* USER CODE END 6 */
 }
 #endif /* USE_FULL_ASSERT */

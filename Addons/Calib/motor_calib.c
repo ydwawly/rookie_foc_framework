@@ -84,7 +84,7 @@ bool MotorCalib_Start(Motor_t *m, CalibTask_t task)
         case CALIB_ALL:
 #if ENABLE_CALIB_ZERO && ENABLE_IDENTIFY_RL && ENABLE_IDENTIFY_FLUX
             /* 安全校验：电机必须处于近静止状态才能启动全流程 */
-            if (!isfinite(m->speed_rpm) || fabsf(m->speed_rpm) > ID_FLUX_STOP_RPM)
+            if (!isfinite(m->speed_rpm) || fabsf(m->speed_rpm) > IDENT_FLUX_STOP_RPM)
             {
                 return false;
             }
@@ -299,7 +299,7 @@ void MotorCalib_SlowLoop(Motor_t *m)
     }
 
     /* 转速指令限幅 + 斜坡平滑过渡，避免阶跃冲击 */
-    float vel_cmd = FOC_Clamp(m->target_vel, 0.0f, ID_FLUX_SPEED_LIMIT_RPM);
+    float vel_cmd = FOC_Clamp(m->target_vel, 0.0f, IDENT_FLUX_SPEED_LIMIT_RPM);
     m->vel_ref = FOC_RampTo(m->vel_ref, vel_cmd, SPEED_ACCEL_RPM_S * SLOW_LOOP_DT);
 
     /* 速度 PI 控制器计算，q 轴电流指令限幅 */

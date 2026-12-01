@@ -34,7 +34,8 @@ typedef enum
     FAULT_OVERVOLT = (1U << 1), /*!< 母线过压 (1kHz 去抖) */
     FAULT_UNDERVOLT = (1U << 2), /*!< 母线欠压 (1kHz 去抖) */
     FAULT_OVERTEMP = (1U << 3), /*!< 驱动/电机过温 (预留主循环) */
-    FAULT_ENC_TIMEOUT = (1U << 4) /*!< 闭环运行期编码器失联 (1kHz) */
+    FAULT_ENC_TIMEOUT = (1U << 4), /*!< 闭环运行期编码器失联 (1kHz) */
+    FAULT_SENSORLESS_STALL = (1U << 5) /*!< 无感启动超时或闭环失步 (20kHz) */
 } FaultFlags_t;
 
 /* Exported functions --------------------------------------------------------*/

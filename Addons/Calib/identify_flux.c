@@ -16,6 +16,7 @@
 #include "foc_math.h"
 #include <math.h>
 #include "foc_port.h"
+#include "comp_deadtime.h"
 
 #if ENABLE_IDENTIFY_FLUX
 
@@ -129,22 +130,15 @@ static bool RampReached(const Motor_t *m, float target_rpm)
   * @param  beta 输出：β 轴方向分量
   * @retval None
   * @note   死区压降与电流方向强相关，通过电流方向矢量可估计死区电压的空间相位；
-  *         支持软阈值带过渡，避免电流过零时方向跳变
+  *         复用公共两段折线平滑符号，避免电流过零时方向跳变
   */
 static void PhaseDirection(const Motor_t *m, float *alpha, float *beta)
 {
-    /* 零电流带的倒数，用于软过渡 */
-    const float inv_band = (DEADTIME_ZERO_BAND_A > 0.0f) ? (1.0f / DEADTIME_ZERO_BAND_A) : 0.0f;
+    /* 各相电流取两段折线平滑方向符号，Clarke 合成 αβ 方向矢量 */
+    float sa = CompDeadtime_SmoothSign(m->ia);
+    float sb = CompDeadtime_SmoothSign(m->ib);
+    float sc = CompDeadtime_SmoothSign(m->ic);
 
-    /* 计算各相电流的方向符号，带内线性过渡 */
-    float sa = (inv_band > 0.0f) ? FOC_Clamp(m->ia * inv_band, -1.0f, 1.0f)
-               : (float)((m->ia > 0.0f) - (m->ia < 0.0f));
-    float sb = (inv_band > 0.0f) ? FOC_Clamp(m->ib * inv_band, -1.0f, 1.0f)
-               : (float)((m->ib > 0.0f) - (m->ib < 0.0f));
-    float sc = (inv_band > 0.0f) ? FOC_Clamp(m->ic * inv_band, -1.0f, 1.0f)
-               : (float)((m->ic > 0.0f) - (m->ic < 0.0f));
-
-    /* Clark 变换得到 αβ 坐标系下的方向矢量 */
     *alpha = (2.0f / 3.0f) * (sa - 0.5f * (sb + sc));
     *beta = FOC_INV_SQRT3 * (sb - sc);
 }
@@ -165,14 +159,14 @@ bool IdentifyFlux_Start(Motor_t *m)
     }
 
     /* 安全校验：电机必须处于近静止状态 */
-    if (!isfinite(m->speed_rpm) || fabsf(m->speed_rpm) > ID_FLUX_STOP_RPM)
+    if (!isfinite(m->speed_rpm) || fabsf(m->speed_rpm) > IDENT_FLUX_STOP_RPM)
     {
         return false;
     }
 
     /* 参数校验：高低速点配置合法 */
-    if (ID_FLUX_RPM_LOW <= 0.0f || ID_FLUX_RPM_HIGH <= ID_FLUX_RPM_LOW ||
-        ID_FLUX_RPM_HIGH > ID_FLUX_SPEED_LIMIT_RPM)
+    if (IDENT_FLUX_RPM_LOW <= 0.0f || IDENT_FLUX_RPM_HIGH <= IDENT_FLUX_RPM_LOW ||
+        IDENT_FLUX_RPM_HIGH > IDENT_FLUX_SPEED_LIMIT_RPM)
     {
         return false;
     }
@@ -195,9 +189,9 @@ bool IdentifyFlux_Start(Motor_t *m)
     float id_limit = fminf(0.5f * MOTOR_MAX_CURRENT_A, id_max_v);
 
     /* 设置 d 轴偏置电流（用于死区方向辨识），切换到速度闭环并给定低速点 */
-    m->target_id = FOC_Clamp(ID_FLUX_ID_BIAS_A, -id_limit, id_limit);
+    m->target_id = FOC_Clamp(IDENT_FLUX_ID_BIAS_A, -id_limit, id_limit);
     m->mode = CTRL_MODE_SPEED;
-    m->target_vel = ID_FLUX_RPM_LOW;
+    m->target_vel = IDENT_FLUX_RPM_LOW;
 
     /* 初始化所有状态变量 */
     tick = 0U;
@@ -244,7 +238,7 @@ bool IdentifyFlux_PreTick(Motor_t *m)
     }
 
     /* 超速保护：超过转速上限 10% 则异常终止 */
-    if (!isfinite(m->speed_rpm) || fabsf(m->speed_rpm) > 1.10f * ID_FLUX_SPEED_LIMIT_RPM)
+    if (!isfinite(m->speed_rpm) || fabsf(m->speed_rpm) > 1.10f * IDENT_FLUX_SPEED_LIMIT_RPM)
     {
         status = CALIB_ERR;
         step = FSTEP_DONE;
@@ -255,8 +249,8 @@ bool IdentifyFlux_PreTick(Motor_t *m)
     {
         /* ---------- 低速点：升速阶段 ---------- */
         case FSTEP_RAMP_LOW:
-            m->target_vel = ID_FLUX_RPM_LOW;
-            if (RampReached(m, ID_FLUX_RPM_LOW))
+            m->target_vel = IDENT_FLUX_RPM_LOW;
+            if (RampReached(m, IDENT_FLUX_RPM_LOW))
             {
                 tick = 0U;
                 step = FSTEP_SETTLE_LOW;
@@ -270,7 +264,7 @@ bool IdentifyFlux_PreTick(Motor_t *m)
 
         /* ---------- 低速点：稳态等待阶段 ---------- */
         case FSTEP_SETTLE_LOW:
-            m->target_vel = ID_FLUX_RPM_LOW;
+            m->target_vel = IDENT_FLUX_RPM_LOW;
             if (++tick >= FLUX_SETTLE_TICKS)
             {
                 /* 重置采样累加器，进入采样 */
@@ -281,13 +275,13 @@ bool IdentifyFlux_PreTick(Motor_t *m)
 
         /* ---------- 低速点：采样阶段 ---------- */
         case FSTEP_SAMPLE_LOW:
-            m->target_vel = ID_FLUX_RPM_LOW;
+            m->target_vel = IDENT_FLUX_RPM_LOW;
             break;
 
         /* ---------- 高速点：升速阶段 ---------- */
         case FSTEP_RAMP_HIGH:
-            m->target_vel = ID_FLUX_RPM_HIGH;
-            if (RampReached(m, ID_FLUX_RPM_HIGH))
+            m->target_vel = IDENT_FLUX_RPM_HIGH;
+            if (RampReached(m, IDENT_FLUX_RPM_HIGH))
             {
                 tick = 0U;
                 step = FSTEP_SETTLE_HIGH;
@@ -300,7 +294,7 @@ bool IdentifyFlux_PreTick(Motor_t *m)
 
         /* ---------- 高速点：稳态等待阶段 ---------- */
         case FSTEP_SETTLE_HIGH:
-            m->target_vel = ID_FLUX_RPM_HIGH;
+            m->target_vel = IDENT_FLUX_RPM_HIGH;
             if (++tick >= FLUX_SETTLE_TICKS)
             {
                 ResetAccum();
@@ -310,7 +304,7 @@ bool IdentifyFlux_PreTick(Motor_t *m)
 
         /* ---------- 高速点：采样阶段 ---------- */
         case FSTEP_SAMPLE_HIGH:
-            m->target_vel = ID_FLUX_RPM_HIGH;
+            m->target_vel = IDENT_FLUX_RPM_HIGH;
             break;
 
         /* ---------- 降速停止阶段 ---------- */
@@ -326,7 +320,7 @@ bool IdentifyFlux_PreTick(Motor_t *m)
             }
 
             /* 转速降到阈值以下，保持一段时间后进入计算 */
-            if (fabsf(m->vel_ref) < 1.0f && fabsf(m->speed_rpm) < ID_FLUX_STOP_RPM)
+            if (fabsf(m->vel_ref) < 1.0f && fabsf(m->speed_rpm) < IDENT_FLUX_STOP_RPM)
             {
                 if (++hold_tick >= FLUX_STOP_HOLD_TICKS)
                 {
@@ -374,7 +368,7 @@ void IdentifyFlux_PostTick(Motor_t *m, float sin_t, float cos_t)
 
     /* 电压饱和防护：与 SVPWM 调制极限对齐并预留 5% 裕度。
        PWM 饱和后实际电压不等于指令电压，电压方程完全失真，必须终止 */
-    float v_lim_sq = m->modulation.flux_limit_sq;
+    float v_lim_sq = 0.9025f * m->modulation.u_max_sq;
     float u_sq = m->u_alpha * m->u_alpha + m->u_beta * m->u_beta;
     if (!isfinite(u_sq) || !isfinite(v_lim_sq) || v_lim_sq <= 0.0f || u_sq >= v_lim_sq)
     {
@@ -443,7 +437,7 @@ void IdentifyFlux_PostTick(Motor_t *m, float sin_t, float cos_t)
     {
         /* 低速点完成，切换到高速点升速 */
         tick = 0U;
-        m->target_vel = ID_FLUX_RPM_HIGH;
+        m->target_vel = IDENT_FLUX_RPM_HIGH;
         step = FSTEP_RAMP_HIGH;
     }
     else
@@ -514,7 +508,7 @@ void IdentifyFlux_Process(Motor_t *m)
                 psi = sqrtf(d_ed * d_ed + d_eq * d_eq) / d_we;
 
                 /* 磁链范围合理性校验 */
-                if (isfinite(psi) && psi >= ID_FLUX_MIN_WB && psi <= ID_FLUX_MAX_WB)
+                if (isfinite(psi) && psi >= IDENT_FLUX_MIN_WB && psi <= IDENT_FLUX_MAX_WB)
                 {
                     ok = true;
                 }

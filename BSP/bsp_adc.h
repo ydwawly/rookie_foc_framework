@@ -4,7 +4,7 @@
   * @brief   ADC 板级驱动对外接口（ADC2：注入组电流 + 常规组 DMA）。
   *           + 注入组：TIM1_CH4 20kHz 触发，采样 A/C 两相电流
   *           + 常规组：TIM2 1kHz 触发，DMA 循环搬运 6 通道（母线/温度等）
-  *           + 上电电流零偏校准（512 点平均 + 中点合理性检查）
+  *           + 上电电流零偏校准（2048 点平均 + 中点合理性检查）
   ******************************************************************************
   */
 
@@ -25,8 +25,8 @@ extern "C" {
   * @{
   */
 #define ADC_CAL_SKIP_CNT 32U /*!< 校准起始丢弃点数：跳过启动瞬态 */
-#define ADC_CAL_AVG_CNT 512U /*!< 零偏平均采样点数 */
-#define ADC_CAL_TIMEOUT_MS 100U /*!< 校准等待超时 (ms) */
+#define ADC_CAL_AVG_CNT 2048U /*!< 零偏平均采样点数 */
+#define ADC_CAL_TIMEOUT_MS 200U /*!< 校准等待超时 (ms) */
 #define ADC_OFFSET_MIN 1500.0f /*!< 零偏码值合理下限（运放中点约 1.65V → 2048） */
 #define ADC_OFFSET_MAX 2600.0f /*!< 零偏码值合理上限 */
 /**

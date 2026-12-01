@@ -4,7 +4,7 @@
   * @brief   ADC 板级驱动实现。
   *          注入组 20kHz 采样 A/C 相电流（B 相由基尔霍夫定律合成），
   *          常规组 1kHz DMA 循环刷新母线电压等 6 路慢速模拟量。
-  * @note    初始化时阻塞等待 512 点零电流样本完成零偏校准，
+  * @note    初始化时阻塞等待 2048 点零电流样本完成零偏校准，
   *          调用前必须保证门极驱动已关闭。
   ******************************************************************************
   */
@@ -60,7 +60,7 @@ bool Bsp_ADC_Init(void)
         return false;
     }
 
-    /* 4. 等待注入中断采满 512 点零电流样本 */
+    /* 4. 等待注入中断采满 2048 点零电流样本 */
     uint32_t t0 = HAL_GetTick();
     while (!cal_done)
     {
@@ -122,7 +122,7 @@ void Bsp_ADC_OnInjectedIRQ(void)
 void Bsp_ADC_GetCurrent(float *ia, float *ib, float *ic)
 {
     float a = ADC_IA_SIGN * ((float)raw_ia - offset_a) * ADC_CURRENT_SCALE;
-    float c = ADC_IC_SIGN * ((float)raw_ic - offset_c) * ADC_CURRENT_SCALE;
+    float c = ADC_IC_SIGN * ((float)raw_ic - offset_c) * ADC_CURRENT_SCALE * ADC_IC_GAIN_CORR;
     *ia = a;
     *ic = c;
     *ib = -a - c;

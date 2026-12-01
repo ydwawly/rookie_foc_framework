@@ -18,19 +18,12 @@ project(rookie_foc_framework C CXX ASM)
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_C_STANDARD 11)
 
-#Uncomment for hardware floating point
-#add_compile_definitions(ARM_MATH_CM4;ARM_MATH_MATRIX_CHECK;ARM_MATH_ROUNDING)
+# Hardware floating point
 add_compile_options(-mfloat-abi=hard -mfpu=fpv4-sp-d16)
 add_link_options(-mfloat-abi=hard -mfpu=fpv4-sp-d16)
 
-#Uncomment for software floating point
-#add_compile_options(-mfloat-abi=soft)
-
 add_compile_options(-mcpu=cortex-m4 -mthumb -mthumb-interwork)
 add_compile_options(-ffunction-sections -fdata-sections -fno-common -fmessage-length=0)
-
-# uncomment to mitigate c++17 absolute addresses warnings
-#set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -Wno-register")
 
 # Enable assembler files preprocessing
 add_compile_options($<$<COMPILE_LANGUAGE:ASM>:-x$<SEMICOLON>assembler-with-cpp>)
@@ -51,11 +44,19 @@ else ()
 
 endif ()
 
-include_directories(Core/Inc Drivers/STM32G4xx_HAL_Driver/Inc Drivers/STM32G4xx_HAL_Driver/Inc/Legacy Drivers/CMSIS/Device/ST/STM32G4xx/Include Drivers/CMSIS/Include
-                    BSP
-                    App
-                    FOC_Core
-                    Addons
+include_directories(
+        Core/Inc
+        Drivers/STM32G4xx_HAL_Driver/Inc
+        Drivers/STM32G4xx_HAL_Driver/Inc/Legacy
+        Drivers/CMSIS/Device/ST/STM32G4xx/Include
+        Drivers/CMSIS/Include
+        BSP
+        App
+        FOC_Core
+        Addons/Debug
+        Addons/Comp
+        Addons/Calib
+        Addons/Sensorless
 )
 
 add_definitions(-DDEBUG -DUSE_HAL_DRIVER -DSTM32G431xx)
@@ -69,33 +70,46 @@ add_link_options(-mcpu=cortex-m4 -mthumb -mthumb-interwork)
 add_link_options(-T ${LINKER_SCRIPT})
 add_link_options(-Wl,--no-warn-rwx-segments)
 add_executable(${PROJECT_NAME}.elf ${SOURCES} ${LINKER_SCRIPT})
+
 # ==================== User Sources ====================
 target_sources(${PROJECT_NAME}.elf PRIVATE
-        # BSP
+        # BSP（硬件黑盒层）
         BSP/bsp_adc.c
         BSP/bsp_encoder.c
         BSP/bsp_pwm.c
 
-        # FOC Core
+        # FOC Core（经典 FOC 核心层）
         FOC_Core/foc_math.c
         FOC_Core/motor.c
         FOC_Core/pid.c
         FOC_Core/protect.c
 
-        # Addons
-        Addons/debug_vofa.c
-        Addons/calib_zero.c
-        Addons/comp_deadtime.c
-        Addons/identify_rl.c
-        Addons/comp_motor.c
-        Addons/identify_flux.c
-        Addons/motor_calib.c
+        # Addons/Debug（上位机调试）
+        Addons/Debug/debug_vofa.c
+
+        # Addons/Comp（高阶控制与补偿插件）
+        Addons/Comp/ladrc.c
+        Addons/Comp/ctrl_current.c
+        Addons/Comp/comp_deadtime.c
+        Addons/Comp/comp_motor.c
+
+        # Addons/Calib（参数辨识与校准插件）
+        Addons/Calib/motor_calib.c
+        Addons/Calib/calib_zero.c
+        Addons/Calib/identify_rl.c
+        Addons/Calib/identify_flux.c
+
+        # Addons/Sensorless（无感观测与启动插件）
+        Addons/Sensorless/obs_sensorless.c
+        Addons/Sensorless/obs_flux.c
+        Addons/Sensorless/obs_smo.c
+        Addons/Sensorless/sensorless_ctrl.c
 )
+
 set(HEX_FILE ${PROJECT_BINARY_DIR}/${PROJECT_NAME}.hex)
 set(BIN_FILE ${PROJECT_BINARY_DIR}/${PROJECT_NAME}.bin)
 
 add_custom_command(TARGET ${PROJECT_NAME}.elf POST_BUILD
         COMMAND ${CMAKE_OBJCOPY} -Oihex $<TARGET_FILE:${PROJECT_NAME}.elf> ${HEX_FILE}
         COMMAND ${CMAKE_OBJCOPY} -Obinary $<TARGET_FILE:${PROJECT_NAME}.elf> ${BIN_FILE}
-        COMMENT "Building ${HEX_FILE}
-Building ${BIN_FILE}")
+        COMMENT "Building ${HEX_FILE}\nBuilding ${BIN_FILE}")

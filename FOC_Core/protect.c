@@ -78,7 +78,9 @@ bool Protect_CheckSlow(Motor_t *m)
     }
 
     /* 2. 编码器失联检查：闭环运行与辨识/校准均依赖编码器反馈，开环强拖不依赖 */
-    bool encoder_required = (m->state == MOTOR_STATE_CALIB) || (m->state == MOTOR_STATE_RUN && m->mode != CTRL_MODE_OPENLOOP);
+    bool encoder_required = (m->state == MOTOR_STATE_CALIB) || (m->state == MOTOR_STATE_RUN &&
+                            m->mode != CTRL_MODE_OPENLOOP && m->mode != CTRL_MODE_SENSORLESS);
+
     if (encoder_required)
     {
         if (Bsp_Encoder_GetAgeMs() > PROTECT_ENC_TIMEOUT_MS)

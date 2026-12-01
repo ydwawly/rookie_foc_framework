@@ -225,9 +225,9 @@ bool IdentifyRL_FastTick(const Motor_t *m, float *u_alpha, float *u_beta)
     }
 
     /* 软过流保护：三相电流任一超限，立即终止 */
-    if (fabsf(m->ia) > ID_RL_CURRENT_LIMIT_A ||
-        fabsf(m->ib) > ID_RL_CURRENT_LIMIT_A ||
-        fabsf(m->ic) > ID_RL_CURRENT_LIMIT_A)
+    if (fabsf(m->ia) > IDENT_RL_CURRENT_LIMIT_A ||
+        fabsf(m->ib) > IDENT_RL_CURRENT_LIMIT_A ||
+        fabsf(m->ic) > IDENT_RL_CURRENT_LIMIT_A)
     {
         return FailRL();
     }
@@ -271,7 +271,7 @@ bool IdentifyRL_FastTick(const Motor_t *m, float *u_alpha, float *u_beta)
                 align_ramp_ticks++;
             }
             float target_i = RL_ALIGN_CURRENT_A * ((float)align_ramp_ticks / (float)RL_ALIGN_RAMP_TICKS);
-            float v_lim = fminf(ID_RS_MAX_V, RL_ALIGN_MAX_V);
+            float v_lim = fminf(IDENT_RS_MAX_V, RL_ALIGN_MAX_V);
             align_v = FOC_Clamp(align_v + (target_i - i_d) * 10.0f * FAST_LOOP_DT, 0.0f, v_lim);
 
             if (is_kick)
@@ -322,7 +322,7 @@ bool IdentifyRL_FastTick(const Motor_t *m, float *u_alpha, float *u_beta)
             }
 
             /* 转子位移保护：防止零位误差或外力导致转子滑移污染 ΔU/ΔI 与后续 Ld/Lq */
-            if (fabsf(FOC_WrapPi(m->mech_angle - start_mech)) > ID_LS_MAX_MOVE_RAD)
+            if (fabsf(FOC_WrapPi(m->mech_angle - start_mech)) > IDENT_LS_MAX_MOVE_RAD)
             {
                 return FailRL();
             }
@@ -335,14 +335,14 @@ bool IdentifyRL_FastTick(const Motor_t *m, float *u_alpha, float *u_beta)
             /* 子阶段 1：升压寻流 */
             if (step == RL_STEP_RS_RAMP1 || step == RL_STEP_RS_RAMP2)
             {
-                float target_i = (step == RL_STEP_RS_RAMP1) ? ID_RS_I1_A : ID_RS_I2_A;
+                float target_i = (step == RL_STEP_RS_RAMP1) ? IDENT_RS_I1_A : IDENT_RS_I2_A;
 
                 if (i_d < target_i)
                 {
-                    v_cmd += ID_RS_SLEW_V_S * FAST_LOOP_DT;
+                    v_cmd += IDENT_RS_SLEW_V_S * FAST_LOOP_DT;
                 }
 
-                if (v_cmd > ID_RS_MAX_V || ++tick > RL_RS_RAMP_TIMEOUT)
+                if (v_cmd > IDENT_RS_MAX_V || ++tick > RL_RS_RAMP_TIMEOUT)
                 {
                     return FailRL();
                 }
@@ -484,7 +484,7 @@ bool IdentifyRL_FastTick(const Motor_t *m, float *u_alpha, float *u_beta)
 
             bool is_d = (step == RL_STEP_LD_REST);
             step = is_d ? RL_STEP_LD_INJECT : RL_STEP_LQ_INJECT;
-            FOC_InvPark(is_d ? ID_LS_V : 0.0f, is_d ? 0.0f : ID_LS_V,
+            FOC_InvPark(is_d ? IDENT_LS_V : 0.0f, is_d ? 0.0f : IDENT_LS_V,
                         lock_sin, lock_cos, &u_cmd_a, &u_cmd_b);
             break;
         }
@@ -493,7 +493,7 @@ bool IdentifyRL_FastTick(const Motor_t *m, float *u_alpha, float *u_beta)
         case RL_STEP_LD_INJECT:
         case RL_STEP_LQ_INJECT:
         {
-            if (fabsf(FOC_WrapPi(m->mech_angle - start_mech)) > ID_LS_MAX_MOVE_RAD)
+            if (fabsf(FOC_WrapPi(m->mech_angle - start_mech)) > IDENT_LS_MAX_MOVE_RAD)
             {
                 return FailRL();
             }
@@ -523,7 +523,7 @@ bool IdentifyRL_FastTick(const Motor_t *m, float *u_alpha, float *u_beta)
             }
             else
             {
-                float u_next = ((tick % RL_LS_PERIOD) < (RL_LS_PERIOD / 2U)) ? ID_LS_V : -ID_LS_V;
+                float u_next = ((tick % RL_LS_PERIOD) < (RL_LS_PERIOD / 2U)) ? IDENT_LS_V : -IDENT_LS_V;
                 FOC_InvPark(is_d ? u_next : 0.0f, is_d ? 0.0f : u_next,
                             lock_sin, lock_cos, &u_cmd_a, &u_cmd_b);
             }

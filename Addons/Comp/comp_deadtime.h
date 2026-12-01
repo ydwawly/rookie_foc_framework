@@ -25,6 +25,7 @@ extern "C" {
   * @{
   */
 void CompDeadtime_Reset(void);
+float CompDeadtime_SmoothSign(float current);
 void CompDeadtime_Apply(const Motor_t *m, float id_ref, float iq_ref, float sin_t, float cos_t, float *u_alpha, float *u_beta);
 /**
   * @}
