@@ -1,6 +1,6 @@
 # rookie_foc_framework
 
-面向初学者的模块化、渐进式 PMSM 磁场定向控制（FOC）嵌入式 C 框架，基于 **STM32G431RBTx**（Cortex-M4, 170 MHz）开发并完成完整台架实测验证。
+面向初学者的模块化、渐进式 PMSM 磁场定向控制（FOC）嵌入式 C 框架，基于 **STM32G431RBTx**（Cortex-M4, 170 MHz）开发并完成全套台架实测验证。
 
 项目采用**“薄核心 + 可裁剪插件”**设计：新手可以先从最纯粹的经典三环 PI 读起，再按需逐级开启电流环解耦、两段折线死区补偿、一阶 LADRC 速度环、离线参数自动辨识与真无感闭环。
 
@@ -52,6 +52,7 @@ rookie_foc_framework/
 │   ├── Calib/                 # 校准调度器、零位校准、RL 辨识、磁链辨识
 │   └── Sensorless/            # 观测器调度层、磁链观测器、滑模观测器、无感启动与控制
 ├── Core/                      # STM32CubeMX 生成的 HAL 初始化与中断入口
+├── docs/images/               # 机制对照实测图表
 ├── CMakeLists.txt             # ARM GCC + CMake 构建脚本
 └── rookie_foc_framework.ioc   # STM32CubeMX 工程配置文件
 ```
@@ -86,7 +87,7 @@ rookie_foc_framework/
 cmake -B build-release -DCMAKE_BUILD_TYPE=Release
 cmake --build build-release
 
-# 如需切换 1 档新手入门版，直接修改 App/motor_config.h 中的 FOC_PROFILE，或通过编译参数覆盖：
+# 切换 1 档新手入门版（可直接改 App/motor_config.h，或通过编译参数覆盖）
 cmake -B build-beginner -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_FLAGS="-DFOC_PROFILE=1"
 cmake --build build-beginner
 ```
@@ -98,11 +99,11 @@ cmake --build build-beginner
 只需打开 `App/motor_config.h`，修改第 1、2 节中的硬件与电机参数：
 - **板级采样**：`SHUNT_RESISTANCE_OHM`、`CURRENT_AMP_GAIN`、`VBUS_R_HIGH_OHM / LOW_OHM` 及电流极性 `ADC_IA_SIGN / ADC_IC_SIGN`。
 - **电机本体**：`MOTOR_POLE_PAIRS`、`MOTOR_ENCODER_SIGN`、`MOTOR_ELEC_ZERO_RAD`、`MOTOR_RS_OHM`、`MOTOR_LD_H`、`MOTOR_LQ_H`、`MOTOR_FLUX_WB`。
-- 如果未知电机参数，可临时在 `App/motor_config_adv.h` 中开启 `ENABLE_CALIB_ZERO` / `ENABLE_IDENTIFY_RL` / `ENABLE_IDENTIFY_FLUX`，通过下方命令字自动辨识后再将结果回填到 `motor_config.h`。
+- 若未知电机参数，可在 `App/motor_config_adv.h` 中临时开启 `ENABLE_CALIB_ZERO` / `ENABLE_IDENTIFY_RL` / `ENABLE_IDENTIFY_FLUX`，自动辨识后回填。
 
 ### 3. Live Watch 调试与控制命令
 
-烧录上电后，等待绿灯常亮（代表 2048 点 ADC 零偏校准通过）。在调试器（STM32CubeIDE / CLion / Ozone / J-Link）的 Live Watch 中修改全局控制变量即可启停：
+烧录上电后等待绿灯常亮（代表 2048 点 ADC 零偏校准通过），在调试器 Live Watch 中修改以下全局变量即可控制：
 
 | 变量名 | 取值 | 含义 |
 | :--- | :--- | :--- |
@@ -125,23 +126,56 @@ cmake --build build-beginner
 
 ---
 
-## 实测验收数据
+## 台架实测与机制 A/B 对照
 
-测试平台：STM32G431RB + 24 V 母线 + 7 极对数 PMSM（`Rs ≈ 0.181 Ω`, `Ld ≈ 48.5 µH`, `Lq ≈ 73.3 µH`, `ψf ≈ 2.565 mWb`），Release 构建全矩阵（`FOC_PROFILE = 1/2/3`、`ENABLE_SENSORLESS = 0`、通道 1 抽检）均 **0 error、0 warning**。
+测试平台：STM32G431RB + 24 V 母线 + 7 极对数 PMSM（`Rs ≈ 0.181 Ω`, `Ld ≈ 48.5 µH`, `Lq ≈ 73.3 µH`, `ψf ≈ 2.565 mWb`）。  
+Release 构建全矩阵（`FOC_PROFILE = 1/2/3`、`ENABLE_SENSORLESS = 0`、通道 1 抽检）均 **0 error、0 warning**。
+
+### 1. 发布版通道 0 终验摘要
 
 | 测试工况（默认 `FOC_PROFILE_FULL` · 通道 0） | 实测结果 | 故障状态 |
 | :--- | :--- | :--- |
-| `+100 rpm` 真无感起动 | `0.614 s` 无扰切入，切入后 150 ms 实轴转速 `85.39–134.28 rpm` | 零故障 |
-| `-100 rpm` 真无感起动 | `0.584 s` 无扰切入，切入后 150 ms 实轴同向转速 `85.33–132.56 rpm` | 零故障 |
+| `+100 rpm` 真无感起动 | `0.614 s` 切入，后 150 ms 实轴转速 `85.39–134.28 rpm` | 零故障 |
+| `-100 rpm` 真无感起动 | `0.584 s` 切入，后 150 ms 实轴同向转速 `85.33–132.56 rpm` | 零故障 |
 | `±300 rpm` 真无感高速稳态 | 稳态 `|iq|` 峰值 `0.231 A`（正向）/ `0.217 A`（反向） | 零故障 |
 | 有感速度闭环（`60 rpm` 给定） | 检查点实测 `59.66 rpm` | 零故障 |
 | 有感位置闭环（`+0.35 rad` 步进） | 实测 `+0.3491 rad`（静差 `0.0009 rad`） | 零故障 |
+
+### 2. 核心机制 A/B 对照实测（T01–T15）
+
+| 机制模块 | 对照工况 | 关闭（基线） | 开启（定版） | 实测结论与适用边界 |
+| :--- | :--- | :--- | :--- | :--- |
+| 两段折线死区补偿 | 开环 `+20 rpm` / 无感 `±300 rpm` | 开环 THD `24.45%`；无感 SD `4.34 / 4.57 rpm` | 开环 THD **`3.12%`**；无感 SD **`2.77 / 3.02 rpm`** | 开环 5/7 次谐波降 76%–81%，过零平顶从 `13.87%` 降至 `0.67%` |
+| 解耦 + 反电势前馈 | `240–250 rpm` 5 ms 力矩脉冲 / `±300 rpm` | `|Id|` 尖峰 `0.136 A`；`iq` 积分 `±0.608 V` | `|Id|` 尖峰 **`0.045 A`**；`iq` 积分 **`±0.048 V`** | 交叉耦合降 67%，稳态电流环积分负担降 92% |
+| 测速 36 阶修正 | 有感 PI `+60 rpm` | `Iq` 36X `0.0856 A` | `Iq` 36X **`0.0137 A`** | `15→35 rpm` 淡入，`60 rpm` 下 36X 电流抖动降 84%（仅 PI 分支生效） |
+| 齿槽转矩 LUT 前馈 | 有感 PI `±5 rpm` / `±1 rpm` | `±5 rpm` SD `6.70 / 7.24 rpm`；`±1 rpm` 爬行 | `±5 rpm` SD **`1.53 / 1.30 rpm`**；`±1 rpm` 匀速 | `14/24/48/84X` 速度阶次衰减 `92.7%–99.7%` |
+| 经典 PI vs 一阶 LADRC | `±5 rpm` / `±200 rpm` / `+0.35 rad` | `±5 rpm` SD `7.58/8.09`；位置静差 `0.020 rad` | `±5 rpm` SD **`3.43/3.32`**；位置静差 **`0.000 rad`** | 低速抗扰与定位显著优于 PI；高速 `200 rpm` 高频 `Iq` 噪声略高于 PI |
+| 在线直流偏置抑制 | 无感 `+200 / ±300 rpm`（注入 `−0.5 LSB`） | `1fe` `8.37 / 13.1 / 16.0 rpm` | `1fe` **`0.23 / 1.15 / 1.64 rpm`** | `±300 rpm` 估速 SD 从 `9.6/11.5` 压至 `2.8/3.2 rpm`，`u_dc` 收敛在 `±13 mV` |
+| I/F 主动阻尼切入 | 无感 `±100 rpm` 各 5 次起动 | 150 ms `70–150 rpm` 通过率 `4/10` | 通过率 **`10/10`**（`0.584–0.614 s`） | 切入功角由 `15.9°–45.8°` 收敛至 `−6.8°~+13.4°`，全段零故障 |
+| 无感低速 `Id` 偏置 | 无感 `+60 / ±100 / ±300 rpm` | `+60 rpm` 估速 SD `71.9 rpm`，`|Iq|` 峰 `2.22 A` | `+60 rpm` SD **`26.2 rpm`**，`|Iq|` 峰 **`0.27 A`** | `220→280 rpm` 淡出至 `0 A`；`±60 rpm` 为低速边界，建议 `≥ 80 rpm` 连续运行 |
+| 离线自动参数辨识 | 零位（6 位）/ RL（5 位）/ 磁链（5 次） | — | RL CV `< 1.4%`；磁链 `2.573–2.578 mWb` | 零位 6/6 成功；未开编码器线性化时单电周期零位跨位极差约 `0.24 rad` |
+
+### 3. 核心机制对照图表
+
+> 将看板导出的 6 张 PNG 放入 `docs/images/` 目录后，下方图片会自动渲染：
+
+| 两段折线死区补偿（T02） | 电流环解耦与反电势前馈（T03） |
+| :---: | :---: |
+| ![T02 死区补偿](docs/images/t02_deadtime_comp.png) | ![T03 解耦与反电势前馈](docs/images/t03_decouple_bemf.png) |
+
+| 齿槽转矩 LUT 前馈（T06） | 经典 PI vs 一阶 LADRC（T07） |
+| :---: | :---: |
+| ![T06 齿槽 LUT](docs/images/t06_cogging_lut.png) | ![T07 PI vs LADRC](docs/images/t07_pi_vs_ladrc.png) |
+
+| 在线直流偏置抑制（T10） | 无感 I/F 主动阻尼起动（T11） |
+| :---: | :---: |
+| ![T10 直流偏置抑制](docs/images/t10_dc_bias_suppression.png) | ![T11 I/F 主动阻尼](docs/images/t11_if_active_damping.png) |
 
 ---
 
 ## 新手阅读顺序建议
 
-1. 先将 `App/motor_config.h` 里的 `FOC_PROFILE` 改为 `1`，通读 `Core/Src/main.c` 了解 20 kHz / 1 kHz / 主循环三层节拍。
+1. 将 `App/motor_config.h` 里的 `FOC_PROFILE` 改为 `1`，通读 `Core/Src/main.c` 了解 20 kHz / 1 kHz / 主循环三层节拍。
 2. 精读 `FOC_Core/foc_math.c`、`FOC_Core/pid.c` 与 `FOC_Core/motor.c`，亲手在开环（`cmd_mode=0`）→ 力矩（`1`）→ 速度（`2`）→ 位置（`3`）依次点亮电机。
 3. 切到 `FOC_PROFILE = 2`，阅读 `Addons/Comp/` 中的前馈解耦、死区补偿与一阶 LADRC，对比 VOFA+ 波形变化。
 4. 切回 `FOC_PROFILE = 3`，阅读 `Addons/Sensorless/obs_flux.c` 与 `sensorless_ctrl.c`，体验真无感双向启动与调速。
