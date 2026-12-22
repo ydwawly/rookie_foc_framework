@@ -1,0 +1,8 @@
+cmake-build-*/
+build_route_b/
+.idea/
+*.elf
+*.bin
+*.hex
+*.map
+route_b_*.csv
