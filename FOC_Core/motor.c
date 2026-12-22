@@ -372,7 +372,8 @@ static void Motor_SlowLoop_1kHz(Motor_t *m)
 
     /* 2. 慢速物理保护 */
     bool enc_lost = (m->mode != CTRL_MODE_OPENLOOP) && !Bsp_Encoder_IsOnline(PROTECT_ENC_TIMEOUT_MS);
-    uint16_t fault = Protect_CheckSlow(m->vbus, m->temp_c, enc_lost);
+    uint16_t fault = Protect_CheckSlow(m->vbus, m->temp_c, enc_lost,
+                                      m->speed_rpm, m->id, m->iq, m->mode != CTRL_MODE_OPENLOOP);
     if (fault != FAULT_NONE)
     {
         Motor_Fault(m, fault);

@@ -5,6 +5,7 @@
 
 /* Includes */
 #include "bsp_adc.h"
+#include "motor_config.h"
 #include "adc.h"
 #include "bsp_config.h"
 #include "foc_port.h"
@@ -46,6 +47,7 @@ static volatile uint32_t cal_cnt = 0U; /*!< 偏置校准已接收样本计数 */
 static volatile uint32_t cal_sum_a = 0U; /*!< A 相偏置累加和 */
 static volatile uint32_t cal_sum_b = 0U; /*!< B 相偏置累加和 */
 static volatile uint32_t cal_sum_c = 0U; /*!< C 相偏置累加和 */
+static uint16_t adc_ntc_overtemp_raw; /*!< 65 ℃ 对应的 NTC 码值上限 */
 static volatile float cached_temp_c = ADC_TEMP_FAULT_C;
 static volatile bool cal_done = false; /*!< 零电流偏置校准完成标志 */
 static uint8_t reg_div = 0U; /*!< 1 kHz 常规扫描软件分频计数 */
@@ -110,6 +112,11 @@ bool Bsp_ADC_Init(void)
     offset_b = (float)cal_sum_b / (float)ADC_CAL_AVG_CNT;
     offset_c = (float)cal_sum_c / (float)ADC_CAL_AVG_CNT;
 
+    float threshold_k = PROTECT_TEMP_MAX_C + ADC_KELVIN_0C;
+    float threshold_r = BSP_NTC_R25_OHM *
+        expf(BSP_NTC_BETA * ((1.0f / threshold_k) - (1.0f / ADC_KELVIN_25C)));
+    adc_ntc_overtemp_raw = (uint16_t)(BSP_ADC_MAX_CODE * threshold_r /
+                                    (BSP_NTC_PULLUP_OHM + threshold_r));
     Bsp_ADC_UpdateTempC();
     return (offset_a >= ADC_OFFSET_MIN_LSB && offset_a <= ADC_OFFSET_MAX_LSB &&
             offset_b >= ADC_OFFSET_MIN_LSB && offset_b <= ADC_OFFSET_MAX_LSB &&
@@ -206,13 +213,13 @@ void Bsp_ADC_UpdateTempC(void)
 }
 
 /**
-  * @brief 读取温度缓存，NTC 开短路时立即返回故障温度
+  * @brief 读取温度缓存，原始码值表明过温或 NTC 开短路时立即返回故障温度
   * @retval MOS 温度 (℃)
   */
 float Bsp_ADC_GetTempC(void)
 {
     uint16_t raw = reg_dma_buf[0];
-    return (raw >= ADC_NTC_RAW_MIN && raw <= ADC_NTC_RAW_MAX) ? cached_temp_c : ADC_TEMP_FAULT_C;
+    return (raw > adc_ntc_overtemp_raw && raw <= ADC_NTC_RAW_MAX) ? cached_temp_c : ADC_TEMP_FAULT_C;
 }
 
 /**

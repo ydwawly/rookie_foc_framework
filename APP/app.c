@@ -51,7 +51,6 @@ void App_Init(void)
         Bsp_Panic();
     }
 
-    (void)Mod_Vofa_Init();
     Mod_Key_Init();
 
     Motor_Init(&motor);

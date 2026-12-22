@@ -47,7 +47,9 @@ else ()
     add_compile_options(-Og -g)
 endif ()
 
-include_directories(${includes})
+set(FOC_INCLUDE_DIRS ${includes})
+list(FILTER FOC_INCLUDE_DIRS EXCLUDE REGEX "Modules[/\\\\]Canopen/?$")
+include_directories($${FOC_INCLUDE_DIRS})
 
 add_definitions(${defines})
 

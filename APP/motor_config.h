@@ -47,6 +47,7 @@ extern "C" {
 #define PROTECT_CURRENT_MAX_A 15.0f /*!< 20 kHz 软过流立即关断阈值 (A)，硬件跳闸 19.6 A */
 #define PROTECT_VBUS_MIN_V 18.0f /*!< 1 kHz 母线欠压阈值 (V) */
 #define PROTECT_VBUS_MAX_V 36.0f /*!< 1 kHz 母线过压阈值 (V)，硬件跳闸 40.1 V */
+#define PROTECT_OVERSPEED_RPM 900.0f /*!< 机械超速阈值 (rpm) */
 #define PROTECT_TEMP_MAX_C 65.0f /*!< 1 kHz MOS 过温阈值 (℃) */
 #define PROTECT_ENC_TIMEOUT_MS 5U /*!< 1 kHz 编码器失联超时 (ms) */
 

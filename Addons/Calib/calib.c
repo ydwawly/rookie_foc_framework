@@ -21,7 +21,7 @@ CalibResult_t calib_res;
 /* 私有变量 */
 /* 极对数由 MOTOR_POLE_PAIRS 提供，未知时禁止启动辨识。 */
 #define CALIB_LS_SIN_OMEGA_TS 0.3090169944f
-#define CALIB_ZERO_MIN_COHERENCE 0.25f
+#define CALIB_ZERO_MIN_COHERENCE 0.75f
 _Static_assert(LS_PERIOD == 20U, "Update CALIB_LS_SIN_OMEGA_TS for the new period");
 
 static volatile CalibStage_t stage = CALIB_IDLE;
@@ -121,6 +121,11 @@ void Calib_Process(Motor_t *m)
 
     if (stage == CALIB_APPLY_PI)
     {
+        m->encoder_sign = calib_res.encoder_sign;
+        m->elec_zero = calib_res.elec_zero;
+        m->rs = calib_res.rs;
+        m->ld = calib_res.ld;
+        m->lq = calib_res.lq;
         Motor_UpdateCurrentPI(m);
 
         uint32_t irq = FOC_CritEnter();
@@ -233,11 +238,6 @@ void Calib_FastTick_20kHz(Motor_t *m)
         else if (ret == CALIB_TICK_DONE && cur == CALIB_LQ)
         {
             Bsp_PWM_Disable();
-            m->encoder_sign = calib_res.encoder_sign;
-            m->elec_zero = calib_res.elec_zero;
-            m->rs = calib_res.rs;
-            m->ld = calib_res.ld;
-            m->lq = calib_res.lq;
             m->pos_inited = false;
             m->speed_rpm = 0.0f;
             stage = CALIB_APPLY_PI;

@@ -25,12 +25,15 @@ typedef enum
     FAULT_OVERTEMP = (1U << 3), /*!< 1 kHz MOS 过温 */
     FAULT_SENSOR_LOST = (1U << 4), /*!< 1 kHz 编码器失联 */
     FAULT_PWM_INVALID = (1U << 5), /*!< 占空比 NaN/Inf/越界，底层已强关功率级 */
-    FAULT_ADC_OVERRUN = (1U << 6) /*!< ADC 注入队列溢出 (JQOVF) */
+    FAULT_ADC_OVERRUN = (1U << 6), /*!< ADC 注入队列溢出 (JQOVF) */
+    FAULT_OVERSPEED = (1U << 7), /*!< 机械超速 */
+    FAULT_STALL = (1U << 8) /*!< 闭环堵转 */
 } FaultFlags_t;
 
 void Protect_Reset(void);
 uint16_t Protect_CheckFast(float ia, float ib, float ic);
-uint16_t Protect_CheckSlow(float vbus, float temp_c, bool enc_lost);
+uint16_t Protect_CheckSlow(float vbus, float temp_c, bool enc_lost,
+                           float speed_rpm, float id, float iq, bool closed_loop);
 
 #ifdef __cplusplus
 }

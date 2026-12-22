@@ -9,6 +9,13 @@
 #include <math.h>
 
 /* 私有变量 ------------------------------------------------------------------*/
+#define PROTECT_OVERSPEED_DEBOUNCE_MS 15U
+#define PROTECT_STALL_DEBOUNCE_MS 3000U
+#define PROTECT_STALL_SPEED_RPM 15.0f
+#define PROTECT_STALL_CURRENT_A (0.85f * MOTOR_MAX_CURRENT_A)
+
+static uint8_t overspeed_cnt;
+static uint16_t stall_cnt;
 static uint8_t vbus_err_cnt = 0U;
 static uint8_t temp_err_cnt = 0U;
 
@@ -21,6 +28,8 @@ void Protect_Reset(void)
 {
     vbus_err_cnt = 0U;
     temp_err_cnt = 0U;
+    overspeed_cnt = 0U;
+    stall_cnt = 0U;
 }
 
 /**
@@ -48,7 +57,8 @@ uint16_t Protect_CheckFast(float ia, float ib, float ic)
   * @param enc_lost 编码器失联标志
   * @retval 故障位组合（FaultFlags_t）
   */
-uint16_t Protect_CheckSlow(float vbus, float temp_c, bool enc_lost)
+uint16_t Protect_CheckSlow(float vbus, float temp_c, bool enc_lost,
+                           float speed_rpm, float id, float iq, bool closed_loop)
 {
     uint16_t fault = FAULT_NONE;
 
@@ -79,6 +89,31 @@ uint16_t Protect_CheckSlow(float vbus, float temp_c, bool enc_lost)
     if (enc_lost)
     {
         fault |= FAULT_SENSOR_LOST;
+    }
+
+    if (!(speed_rpm >= -PROTECT_OVERSPEED_RPM && speed_rpm <= PROTECT_OVERSPEED_RPM))
+    {
+        if (++overspeed_cnt >= PROTECT_OVERSPEED_DEBOUNCE_MS)
+        {
+            fault |= FAULT_OVERSPEED;
+        }
+    }
+    else
+    {
+        overspeed_cnt = 0U;
+    }
+
+    if (closed_loop && fabsf(speed_rpm) < PROTECT_STALL_SPEED_RPM &&
+        id * id + iq * iq >= PROTECT_STALL_CURRENT_A * PROTECT_STALL_CURRENT_A)
+    {
+        if (++stall_cnt >= PROTECT_STALL_DEBOUNCE_MS)
+        {
+            fault |= FAULT_STALL;
+        }
+    }
+    else
+    {
+        stall_cnt = 0U;
     }
 
     return fault;

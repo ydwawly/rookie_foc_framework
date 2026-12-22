@@ -14,8 +14,7 @@ extern "C" {
 
 #define VOFA_MAX_CH 16U /*!< 单帧最大浮点通道数 */
 
-    bool Mod_Vofa_Init(void);
-    bool Mod_Vofa_Send(const float *ch, uint8_t count);
+bool Mod_Vofa_Send(const float *ch, uint8_t count);
 
 #ifdef __cplusplus
 }

@@ -66,9 +66,15 @@
 
 ## 六、模块与按键
 
-- `Modules/Key` 处理按键，`Modules/Vofa` 上传遥测，`Modules/Canopen` 提供独立 CANopen 接口。应用当前未接入 CANopen 和 SeqLock。
+- `Modules/Key` 处理按键，`Modules/Vofa` 上传遥测，USART1 DMA 仅用于 VOFA+ 发送。完整 CANopen、CAN、RS485、RingBuffer、SeqLock 和 UART 层保存在 `feat/v2-comm-base` 分支。v1 保留 CubeMX 外设配置。
 
 | 按键 | 短按 | 长按 |
 |---|---|---|
 | KEY1 | 启停或清故障 | 空闲时申请静态辨识，需启用辨识 |
 | KEY2 | 空闲时切换模式 | 请求停止 |
+
+## 七、运行保护
+
+- `FAULT_OVERSPEED`：机械转速绝对值超过 900 rpm，连续 15 ms 后锁存。
+- `FAULT_STALL`：闭环中 dq 电流矢量幅值至少为电流上限的 85%，同时转速绝对值低于 15 rpm，连续 3000 ms 后锁存。
+- NTC 原始码值过温判定独立于主循环温度缓存。未启用独立看门狗。

@@ -21,9 +21,6 @@ typedef enum
 
 void Bsp_Gpio_Init(void);
 bool Bsp_Gpio_ReadActive(BspPinId_t pin);
-bool Bsp_Gpio_ReadRaw(BspPinId_t pin);
-void Bsp_Gpio_Write(BspPinId_t pin, bool is_high);
-void Bsp_Gpio_Toggle(BspPinId_t pin);
 
 #ifdef __cplusplus
 }

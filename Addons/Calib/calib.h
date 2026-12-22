@@ -50,7 +50,7 @@ typedef enum
     CALIB_RS = 2U, /*!< 双档差分相电阻 Rs */
     CALIB_LD = 3U, /*!< d 轴电感 Ld */
     CALIB_LQ = 4U, /*!< q 轴电感 Lq */
-    CALIB_APPLY_PI = 5U /*!< PWM 已关闭，等待主循环更新 PI */
+    CALIB_APPLY_PI = 5U /*!< PWM 已关闭，等待主循环写回参数并更新 PI */
 } CalibStage_t;
 
 typedef enum

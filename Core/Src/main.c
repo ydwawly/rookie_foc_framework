@@ -106,6 +106,7 @@ int main(void)
   MX_USART3_UART_Init();
   MX_CORDIC_Init();
   /* USER CODE BEGIN 2 */
+  /* FDCAN1、SPI2、TIM2、USART2 和 USART3 为 v1 保留的板级外设。 */
   /* 应用层初始化：硬件启动时序、ADC 零偏校准、FOC 核心与默认目标 */
   App_Init();
   /* USER CODE END 2 */

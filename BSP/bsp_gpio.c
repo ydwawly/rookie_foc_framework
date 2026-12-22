@@ -32,21 +32,6 @@ void Bsp_Gpio_Init(void)
 }
 
 /**
-  * @brief  读取指定引脚的原始物理电平
-  * @param  pin 板级引脚编号
-  * @retval true 高电平；false 低电平或引脚编号非法
-  */
-bool Bsp_Gpio_ReadRaw(BspPinId_t pin)
-{
-    if (pin >= BSP_PIN_COUNT)
-    {
-        return false;
-    }
-
-    return (HAL_GPIO_ReadPin(pin_map[pin].port, pin_map[pin].pin_mask) == GPIO_PIN_SET);
-}
-
-/**
   * @brief  读取指定引脚的逻辑有效状态（已自动屏蔽低电平有效极性）
   * @param  pin 板级引脚编号
   * @retval true 处于有效态（如按键按下）；false 未激活或引脚编号非法
@@ -58,36 +43,7 @@ bool Bsp_Gpio_ReadActive(BspPinId_t pin)
         return false;
     }
 
-    bool raw_high = Bsp_Gpio_ReadRaw(pin);
+    bool raw_high = (HAL_GPIO_ReadPin(pin_map[pin].port, pin_map[pin].pin_mask) == GPIO_PIN_SET);
 
     return pin_map[pin].active_low ? !raw_high : raw_high;
-}
-
-/**
-  * @brief 设置指定输出引脚的物理电平
-  * @param pin 板级引脚编号
-  * @param is_high true 输出高电平；false 输出低电平
-  */
-void Bsp_Gpio_Write(BspPinId_t pin, bool is_high)
-{
-    if (pin >= BSP_PIN_COUNT)
-    {
-        return;
-    }
-
-    HAL_GPIO_WritePin(pin_map[pin].port, pin_map[pin].pin_mask,is_high ? GPIO_PIN_SET : GPIO_PIN_RESET);
-}
-
-/**
-  * @brief 翻转指定输出引脚的物理电平
-  * @param pin 板级引脚编号
-  */
-void Bsp_Gpio_Toggle(BspPinId_t pin)
-{
-    if (pin >= BSP_PIN_COUNT)
-    {
-        return;
-    }
-
-    HAL_GPIO_TogglePin(pin_map[pin].port, pin_map[pin].pin_mask);
 }

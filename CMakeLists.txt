@@ -62,7 +62,6 @@ include_directories(
         Modules
         Modules/Vofa
         Modules/Key
-        Modules/Canopen
 )
 
 add_definitions(-DDEBUG -DUSE_HAL_DRIVER -DSTM32G474xx)
