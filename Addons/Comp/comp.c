@@ -1,175 +1,139 @@
 /**
- * @file  comp.c
- * @brief FOC 进阶补偿实现（20 kHz 电压/死区补偿 + 1 kHz 速度净化/前馈/预计算）
- */
+  * @file comp.c
+  * @brief 通用 FOC 电流环补偿与 5 个标准插槽入口（交叉解耦 / 6 次 PIR / 延时超前 / 折线死区）
+  */
+
+/* Includes */
 #include "comp.h"
+#include "comp_board.h"
+#include "comp_config.h"
+#include "motor_config.h"
+#include "bsp_config.h"
+#include "foc_math.h"
 #include <math.h>
-#if COMP_COGGING_FF_EN
-#include "cogging_table.h"
-#endif /* COMP_COGGING_FF_EN */
+#include <stdint.h>
 
-/* 1 kHz 写、20 kHz 读，同中断无竞态 */
-static CompCache_t cache = { .cos_lead = 1.0f };
-static CompHist_t hist;
+/* 私有状态（各功能状态紧贴自身逻辑，1 kHz 写、20 kHz 读，同中断无竞态） */
 
-/* 内部小工具 */
-static inline float MinF(float a, float b)
-{
-    return (a > b) ? b : a;
-}
+#if COMP_CURRENT_FF_EN
+static float we_rad_s = 0.0f; /*!< 电角速度 ωe (rad/s) */
+#endif /* COMP_CURRENT_FF_EN */
 
-static inline float FadeWeight(float x, float lo, float hi)
-{
-    if (x <= lo)
-    {
-        return 0.0f;
-    }
-
-    if (x >= hi)
-    {
-        return 1.0f;
-    }
-
-    return (x - lo) / (hi - lo);
-}
-
-#if COMP_DEADTIME_EN
-/* 单相电流 -> 带符号死区占空比（凹三段等价 4 条直线取最小，无查表） */
-static inline float DeadtimeDuty(float i_phase)
-{
-    float abs_i = fabsf(i_phase);
-#if COMP_DT_USE_3SEG
-    float d12 = MinF(abs_i * COMP_DT_SLOPE1, COMP_DT_BIAS2 + abs_i * COMP_DT_SLOPE2);
-    float d34 = MinF(COMP_DT_BIAS3 + abs_i * COMP_DT_SLOPE3, COMP_DT_D3);
-    float duty = MinF(d12, d34);
-#else
-    float duty = MinF(abs_i * COMP_DT_SIMPLE_SLOPE, COMP_DT_SIMPLE_D);
-#endif /* COMP_DT_USE_3SEG */
-
-    return (i_phase < 0.0f) ? -duty : duty;
-}
-#endif /* COMP_DEADTIME_EN */
-
-#if COMP_COGGING_FF_EN
-/* 半箱对齐周期线性插值查表（表长须为 2 的幂） */
-static inline float LookupHalfBin(const float *lut, uint32_t size, float angle)
-{
-    float pos = angle * ((float)size / FOC_TWO_PI) - 0.5f;
-    int32_t i0 = (int32_t)floorf(pos);
-    float frac = pos - (float)i0;
-    uint32_t mask = size - 1U;
-    uint32_t idx0 = ((uint32_t)i0) & mask;
-    uint32_t idx1 = (idx0 + 1U) & mask;
-
-    return lut[idx0] + frac * (lut[idx1] - lut[idx0]);
-}
-#endif /* COMP_COGGING_FF_EN */
+#if COMP_ANGLE_DELAY_EN
+static float lead_sin = 0.0f; /*!< 延时超前角 sin(ωe·τ) */
+static float lead_cos = 1.0f; /*!< 延时超前角 cos(ωe·τ) */
+#endif /* COMP_ANGLE_DELAY_EN */
 
 #if COMP_PIR_6TH_EN
-/* 单轴 6 次准谐振器（SOGI 辛欧拉离散 + 正交合成相位超前） */
-static inline float Pir6thStep(CompPirAxis_t *ax, float err)
+typedef struct
 {
-    if (cache.pir_kr_eff <= 0.0f)
-    {
-        ax->v1 = 0.0f;
-        ax->v2 = 0.0f;
-        return 0.0f;
-    }
+    float v1; /*!< 同相谐振电压 (V) */
+    float v2; /*!< 滞后 90° 正交电压 (V) */
+} PirAxis_t;
 
-    float damp_dt = 2.0f * COMP_PIR_WC_RAD_S * BSP_FAST_LOOP_DT;
-
-    ax->v1 += damp_dt * (cache.pir_kr_eff * err - ax->v1) - cache.pir_w6_dt * ax->v2;
-    ax->v1 = FOC_Clamp(ax->v1, -COMP_PIR_MAX_V, COMP_PIR_MAX_V);
-
-    ax->v2 += cache.pir_w6_dt * ax->v1;
-    ax->v2 = FOC_Clamp(ax->v2, -COMP_PIR_MAX_V, COMP_PIR_MAX_V);
-
-    float u_res = ax->v1 * cache.pir_cos_phi - ax->v2 * cache.pir_sin_phi;
-    return FOC_Clamp(u_res, -COMP_PIR_MAX_V, COMP_PIR_MAX_V);
-}
+static PirAxis_t pir_d; /*!< d 轴 6 次准谐振器 */
+static PirAxis_t pir_q; /*!< q 轴 6 次准谐振器 */
+static float pir_kr = 0.0f; /*!< 叠加转速窗权重后的有效增益 (V/A) */
+static float pir_step = 0.0f; /*!< 预畸变离散步长 2·sin(6·|ωe|·Ts/2) (rad) */
+static float pir_sin_phi = 0.0f; /*!< 6 次谐波相位超前 sin(φ6) */
+static float pir_cos_phi = 1.0f; /*!< 6 次谐波相位超前 cos(φ6) */
 #endif /* COMP_PIR_6TH_EN */
+
+#if COMP_DEADTIME_EN
+#define DT_OL_LPF_ALPHA ((FOC_TWO_PI * COMP_DEADTIME_OL_LPF_HZ * BSP_FAST_LOOP_DT) / \
+                         (1.0f + FOC_TWO_PI * COMP_DEADTIME_OL_LPF_HZ * BSP_FAST_LOOP_DT))
+
+static const float dt_curr_a[] = COMP_DEADTIME_CURR_A;
+static const float dt_time_ns[] = COMP_DEADTIME_TIME_NS;
+#define DT_POINT_CNT (sizeof(dt_curr_a) / sizeof(dt_curr_a[0]))
+_Static_assert(sizeof(dt_curr_a) == sizeof(dt_time_ns) && DT_POINT_CNT >= 2U,
+               "Deadtime curve table size mismatch");
+
+static float ol_id_lpf = 0.0f; /*!< 开环低通 d 轴电流 (A) */
+static float ol_iq_lpf = 0.0f; /*!< 开环低通 q 轴电流 (A) */
+#endif /* COMP_DEADTIME_EN */
+
+/* 私有函数声明（仅封装多轴/多相复用的核心算法） */
+#if COMP_PIR_6TH_EN
+static float Pir6th_Step(PirAxis_t *p, float err_a);
+#endif /* COMP_PIR_6TH_EN */
+
+#if COMP_DEADTIME_EN
+static float Deadtime_Duty(float i_phase);
+#endif /* COMP_DEADTIME_EN */
 
 /* 对外函数 */
 
 /**
-  * @brief 复位全部补偿模块的缓存与历史状态
+  * @brief 复位全部补偿状态（含板级速度调优状态）
   */
 void Comp_Reset(void)
 {
-    cache.we_ld = 0.0f;
-    cache.we_lq = 0.0f;
-    cache.we_psi = 0.0f;
-    cache.sin_lead = 0.0f;
-    cache.cos_lead = 1.0f;
+#if COMP_CURRENT_FF_EN
+    we_rad_s = 0.0f;
+#endif /* COMP_CURRENT_FF_EN */
 
-    hist.ol_id_lpf = 0.0f;
-    hist.ol_iq_lpf = 0.0f;
-    hist.spd_inited = false;
-    hist.prev_spd_ang = 0.0f;
-    hist.spd_lpf = 0.0f;
-    hist.vel_inited = false;
-    hist.prev_vel_ref = 0.0f;
+#if COMP_ANGLE_DELAY_EN
+    lead_sin = 0.0f;
+    lead_cos = 1.0f;
+#endif /* COMP_ANGLE_DELAY_EN */
+
 #if COMP_PIR_6TH_EN
-    cache.pir_w6_dt = 0.0f;
-    cache.pir_sin_phi = 0.0f;
-    cache.pir_cos_phi = 1.0f;
-    cache.pir_kr_eff = 0.0f;
-    hist.pir_d.v1 = 0.0f;
-    hist.pir_d.v2 = 0.0f;
-    hist.pir_q.v1 = 0.0f;
-    hist.pir_q.v2 = 0.0f;
+    pir_d.v1 = 0.0f;
+    pir_d.v2 = 0.0f;
+    pir_q.v1 = 0.0f;
+    pir_q.v2 = 0.0f;
+    pir_kr = 0.0f;
+    pir_step = 0.0f;
+    pir_sin_phi = 0.0f;
+    pir_cos_phi = 1.0f;
 #endif /* COMP_PIR_6TH_EN */
+
+#if COMP_DEADTIME_EN
+    ol_id_lpf = 0.0f;
+    ol_iq_lpf = 0.0f;
+#endif /* COMP_DEADTIME_EN */
+
+    CompBoard_Reset();
 }
 
 /**
-  * @brief 20 kHz 电压层补偿：交叉解耦、6 次 PIR、反电势前馈、延时超前与电压圆限幅
+  * @brief 20 kHz 电压层补偿：交叉解耦与反电势 -> 6 次 PIR -> 延时超前
   * @param m 电机句柄
   */
 void Comp_Voltage(Motor_t *m)
 {
-    if (m->mode != CTRL_MODE_OPENLOOP)
+    if (m->mode == CTRL_MODE_OPENLOOP)
     {
+        return;
+    }
+
 #if COMP_CURRENT_FF_EN
-        /* ud = R·id + Ld·did/dt - ωe·Lq·iq，uq = R·iq + Lq·diq/dt + ωe·Ld·id + ωe·ψf */
-        m->ud -= cache.we_lq * m->iq_ref;
-        m->uq += cache.we_ld * m->id_ref + cache.we_psi;
+    /* 抵消旋转坐标系的交叉耦合项与反电势：ud = -we*Lq*iq, uq = we*(Ld*id + psi) */
+    m->ud -= we_rad_s * m->lq * m->iq_ref;
+    m->uq += we_rad_s * (m->ld * m->id_ref + m->flux_linkage);
 #endif /* COMP_CURRENT_FF_EN */
 
 #if COMP_PIR_6TH_EN
-        m->ud += Pir6thStep(&hist.pir_d, m->id_ref - m->id);
-        m->uq += Pir6thStep(&hist.pir_q, m->iq_ref - m->iq);
+    /* 并联 6 次准谐振器，抑制相电流 5/7 次谐波 */
+    m->ud += Pir6th_Step(&pir_d, m->id_ref - m->id);
+    m->uq += Pir6th_Step(&pir_q, m->iq_ref - m->iq);
 #endif /* COMP_PIR_6TH_EN */
 
 #if COMP_ANGLE_DELAY_EN
-        /* 等价于 InvPark 使用超前电角 θ + Δθ */
-        float ud_old = m->ud;
-        float uq_old = m->uq;
-
-        m->ud = ud_old * cache.cos_lead - uq_old * cache.sin_lead;
-        m->uq = ud_old * cache.sin_lead + uq_old * cache.cos_lead;
+    /* 旋转 (ud, uq) 超前 Δθ，等效于反 Park 使用电角度 θ + Δθ */
+    float ud0 = m->ud;
+    float uq0 = m->uq;
+    m->ud = ud0 * lead_cos - uq0 * lead_sin;
+    m->uq = ud0 * lead_sin + uq0 * lead_cos;
 #endif /* COMP_ANGLE_DELAY_EN */
-    }
-
-#if COMP_VOLT_CIRCLE_EN
-    /* 等比例圆限幅，不偏转电压矢量相位 */
-    float u_max = FOC_MaxPhaseVolt(m->vbus, BSP_PWM_DUTY_MARGIN);
-    float u_sq = m->ud * m->ud + m->uq * m->uq;
-
-    if (u_max > 0.0f && u_sq > (u_max * u_max))
-    {
-        float scale = u_max / sqrtf(u_sq);
-
-        m->ud *= scale;
-        m->uq *= scale;
-    }
-#endif /* COMP_VOLT_CIRCLE_EN */
 }
 
 /**
-  * @brief 20 kHz 占空比层补偿：按三相参考电流方向叠加死区
+  * @brief 20 kHz 占空比层补偿：按三相参考电流大小与方向叠加死区占空比
   * @param m 电机句柄
-  * @param sin_t 当前电角度正弦值
-  * @param cos_t 当前电角度余弦值
+  * @param sin_t 当前换相电角度正弦值
+  * @param cos_t 当前换相电角度余弦值
   */
 void Comp_Duty(Motor_t *m, float sin_t, float cos_t)
 {
@@ -177,29 +141,35 @@ void Comp_Duty(Motor_t *m, float sin_t, float cos_t)
     float id_ref = m->id_ref;
     float iq_ref = m->iq_ref;
 
-    /* 开环无电流指令，用 2 Hz 低通实测 dq 电流重构方向 */
+    /* 1. 开环没有电流目标，用低通滤波后的实测 dq 电流代表电流方向 */
     if (m->mode == CTRL_MODE_OPENLOOP)
     {
-        hist.ol_id_lpf += COMP_DT_OL_LPF_K * (m->id - hist.ol_id_lpf);
-        hist.ol_iq_lpf += COMP_DT_OL_LPF_K * (m->iq - hist.ol_iq_lpf);
-        id_ref = hist.ol_id_lpf;
-        iq_ref = hist.ol_iq_lpf;
+        ol_id_lpf += DT_OL_LPF_ALPHA * (m->id - ol_id_lpf);
+        ol_iq_lpf += DT_OL_LPF_ALPHA * (m->iq - ol_iq_lpf);
+        id_ref = ol_id_lpf;
+        iq_ref = ol_iq_lpf;
     }
 
+    /* 2. 对齐 PWM 中心时刻的电角度，并经反 Park + 反 Clarke 还原三相参考电流 */
 #if COMP_ANGLE_DELAY_EN
-    float id_advanced = id_ref * cache.cos_lead - iq_ref * cache.sin_lead;
-    iq_ref = id_ref * cache.sin_lead + iq_ref * cache.cos_lead;
-    id_ref = id_advanced;
+    float id0 = id_ref;
+    float iq0 = iq_ref;
+    id_ref = id0 * lead_cos - iq0 * lead_sin;
+    iq_ref = id0 * lead_sin + iq0 * lead_cos;
 #endif /* COMP_ANGLE_DELAY_EN */
 
-    float i_alpha = id_ref * cos_t - iq_ref * sin_t;
-    float i_beta = id_ref * sin_t + iq_ref * cos_t;
-    float half_a = -0.5f * i_alpha;
-    float sqrt3_b = FOC_SQRT3_HALF * i_beta;
+    float i_alpha = 0.0f;
+    float i_beta = 0.0f;
+    FOC_InvPark(id_ref, iq_ref, sin_t, cos_t, &i_alpha, &i_beta);
 
-    m->duty_a = FOC_Clamp(m->duty_a + DeadtimeDuty(i_alpha), 0.0f, 1.0f);
-    m->duty_b = FOC_Clamp(m->duty_b + DeadtimeDuty(half_a + sqrt3_b), 0.0f, 1.0f);
-    m->duty_c = FOC_Clamp(m->duty_c + DeadtimeDuty(half_a - sqrt3_b), 0.0f, 1.0f);
+    float ia_ref = i_alpha;
+    float ib_ref = -0.5f * i_alpha + FOC_SQRT3_HALF * i_beta;
+    float ic_ref = -0.5f * i_alpha - FOC_SQRT3_HALF * i_beta;
+
+    /* 3. 按每相电流查折线叠加死区占空比 */
+    m->duty_a = FOC_Clamp(m->duty_a + Deadtime_Duty(ia_ref), 0.0f, 1.0f);
+    m->duty_b = FOC_Clamp(m->duty_b + Deadtime_Duty(ib_ref), 0.0f, 1.0f);
+    m->duty_c = FOC_Clamp(m->duty_c + Deadtime_Duty(ic_ref), 0.0f, 1.0f);
 #else
     (void)m;
     (void)sin_t;
@@ -208,170 +178,113 @@ void Comp_Duty(Motor_t *m, float sin_t, float cos_t)
 }
 
 /**
-  * @brief 1 kHz 速度环输入补偿：低速增益调度与 VCE2755Q 36 阶测速净化
+  * @brief 1 kHz 外环输入：委托板级模块执行低速增益调度与 36 阶测速净化
   * @param m 电机句柄
+  * @note 启用板级测速净化或低速调度时，此处会用净化滤波后的转速覆盖基础差分 m->speed_rpm
   */
 void Comp_SpeedIn(Motor_t *m)
 {
-#if COMP_SPEED_SCHED_EN || COMP_SPEED_H36_EN
-    float ref_rpm = 0.0f;
-
-    if (m->state == MOTOR_STATE_RUN)
-    {
-        ref_rpm = (m->mode == CTRL_MODE_SPEED || m->mode == CTRL_MODE_POSITION) ? m->vel_ref : ((m->mode == CTRL_MODE_TORQUE && hist.spd_inited) ? hist.spd_lpf : m->speed_rpm);
-    }
-
-    float abs_rpm = fabsf(ref_rpm);
-    float tau_lpf = SPEED_LPF_TAU_S;
-
-    /* 低速高刚度 -> 中高速平滑退回 */
-#if COMP_SPEED_SCHED_EN
-    float w_hi = FadeWeight(abs_rpm, COMP_SPEED_SCHED_LO_RPM, COMP_SPEED_SCHED_HI_RPM);
-
-    tau_lpf = COMP_SPEED_LOW_TAU_S + w_hi * (SPEED_LPF_TAU_S - COMP_SPEED_LOW_TAU_S);
-
-    if (m->state == MOTOR_STATE_RUN &&
-        (m->mode == CTRL_MODE_SPEED || m->mode == CTRL_MODE_POSITION))
-    {
-        m->pid_speed.kp = COMP_SPEED_LOW_KP + w_hi * (SPEED_LOOP_KP - COMP_SPEED_LOW_KP);
-        m->pid_speed.ki = COMP_SPEED_LOW_KI + w_hi * (SPEED_LOOP_KI - COMP_SPEED_LOW_KI);
-    }
-#endif /* COMP_SPEED_SCHED_EN */
-
-    float spd_ang = m->mech_angle;
-
-#if COMP_SPEED_H36_EN
-    float w_h36 = FadeWeight(abs_rpm, COMP_H36_FADE_LO_RPM, COMP_H36_FADE_HI_RPM);
-
-    if (w_h36 > 0.0f)
-    {
-        float amp = COMP_H36_AMP0_RAD + COMP_H36_AMP_K_RAD_RPM * abs_rpm;
-        float wm = ref_rpm * (FOC_TWO_PI / 60.0f);
-        float arg = 36.0f * (m->mech_angle + wm * COMP_H36_LEAD_S) + COMP_H36_PHASE_RAD;
-        float s36 = 0.0f;
-        float c36 = 0.0f;
-
-        FOC_SinCos(arg, &s36, &c36);
-        spd_ang = FOC_WrapAngle(m->mech_angle - w_h36 * amp * c36);
-    }
-#endif /* COMP_SPEED_H36_EN */
-
-    if (!hist.spd_inited)
-    {
-        hist.prev_spd_ang = spd_ang;
-        hist.spd_lpf = m->speed_rpm;
-        hist.spd_inited = true;
-    }
-    else
-    {
-        float d_ang = FOC_WrapPi(spd_ang - hist.prev_spd_ang);
-        float raw_rpm = (d_ang / SLOW_LOOP_DT) * (60.0f / FOC_TWO_PI);
-        float lpf_k = SLOW_LOOP_DT / (tau_lpf + SLOW_LOOP_DT);
-
-        hist.prev_spd_ang = spd_ang;
-        hist.spd_lpf += lpf_k * (raw_rpm - hist.spd_lpf);
-        m->speed_rpm = hist.spd_lpf;
-    }
-#else
-    (void)m;
-#endif /* COMP_SPEED_SCHED_EN || COMP_SPEED_H36_EN */
+    CompBoard_SpeedIn(m);
 }
 
 /**
-  * @brief 1 kHz 速度环输出补偿：齿槽/摩擦/加速度前馈与 20 kHz 缓变缓存刷新
+  * @brief 1 kHz 外环输出：叠加速度前馈，并刷新 20 kHz 电流环补偿所需的缓变系数
   * @param m 电机句柄
   */
 void Comp_SpeedOut(Motor_t *m)
 {
-    if (m->mode == CTRL_MODE_SPEED || m->mode == CTRL_MODE_POSITION)
-    {
-        float iq_ff = 0.0f;
+    /* 1. 本板专属速度环前馈（齿槽 LUT + 库仑摩擦） */
+    CompBoard_SpeedFF(m);
 
-#if COMP_COGGING_FF_EN
-        float abs_rpm = fabsf(m->vel_ref);
-        float iq_fric = 0.0f;
-
-        if (abs_rpm >= COMP_COGGING_DEADBAND_RPM)
-        {
-            iq_fric = (m->vel_ref > 0.0f) ? COMP_COGGING_FRIC_A : -COMP_COGGING_FRIC_A;
-        }
-
-        float wm = m->vel_ref * (FOC_TWO_PI / 60.0f);
-        float lut_ang = FOC_WrapAngle(m->mech_angle + wm * COMP_COGGING_LEAD_S);
-        float w_lo = 1.0f - FadeWeight(abs_rpm, COMP_COGGING_LO_FADE_LO_RPM, COMP_COGGING_LO_FADE_HI_RPM);
-        float w_hi = 1.0f - FadeWeight(abs_rpm, COMP_COGGING_HI_FADE_LO_RPM, COMP_COGGING_HI_FADE_HI_RPM);
-        float iq_cog = 0.0f;
-
-        if (w_lo > 0.0f)
-        {
-            iq_cog += w_lo * LookupHalfBin(cogging_lo_256, COMP_COGGING_LO_SIZE, lut_ang);
-        }
-
-        if (w_hi > 0.0f)
-        {
-            iq_cog += w_hi * LookupHalfBin(cogging_hi_1024, COMP_COGGING_HI_SIZE, lut_ang);
-        }
-
-        iq_ff += FOC_Clamp(iq_fric + iq_cog, -COMP_COGGING_FF_MAX_A, COMP_COGGING_FF_MAX_A);
-#endif /* COMP_COGGING_FF_EN */
-
-#if COMP_ACCEL_FF_EN
-        if (!hist.vel_inited)
-        {
-            hist.prev_vel_ref = m->vel_ref;
-            hist.vel_inited = true;
-        }
-        else
-        {
-            float accel = (m->vel_ref - hist.prev_vel_ref) / SLOW_LOOP_DT;
-
-            hist.prev_vel_ref = m->vel_ref;
-            iq_ff += FOC_Clamp(COMP_ACCEL_FF_GAIN * accel,
-                               -COMP_ACCEL_FF_MAX_A, COMP_ACCEL_FF_MAX_A);
-        }
-#endif /* COMP_ACCEL_FF_EN */
-
-        m->iq_ref = FOC_Clamp(m->iq_ref + iq_ff, -MOTOR_MAX_CURRENT_A, MOTOR_MAX_CURRENT_A);
-    }
-
+    /* 2. 刷新 20 kHz 电流环补偿系数（开环模式全部归零/置单位旋转） */
     if (m->mode == CTRL_MODE_OPENLOOP)
     {
-        cache.we_ld = 0.0f;
-        cache.we_lq = 0.0f;
-        cache.we_psi = 0.0f;
-        cache.sin_lead = 0.0f;
-        cache.cos_lead = 1.0f;
+#if COMP_CURRENT_FF_EN
+        we_rad_s = 0.0f;
+#endif /* COMP_CURRENT_FF_EN */
+#if COMP_ANGLE_DELAY_EN
+        lead_sin = 0.0f;
+        lead_cos = 1.0f;
+#endif /* COMP_ANGLE_DELAY_EN */
 #if COMP_PIR_6TH_EN
-        cache.pir_kr_eff = 0.0f;
+        pir_kr = 0.0f;
 #endif /* COMP_PIR_6TH_EN */
+        return;
     }
-    else
-    {
-        float we = m->speed_rpm * (FOC_TWO_PI / 60.0f) * (float)MOTOR_POLE_PAIRS;
 
-        cache.we_ld = we * m->ld;
-        cache.we_lq = we * m->lq;
-        cache.we_psi = we * m->flux_linkage;
+#if COMP_CURRENT_FF_EN || COMP_ANGLE_DELAY_EN || COMP_PIR_6TH_EN
+    float we = m->speed_rpm * (FOC_TWO_PI / 60.0f) * (float)MOTOR_POLE_PAIRS;
+#endif /* COMP_CURRENT_FF_EN || COMP_ANGLE_DELAY_EN || COMP_PIR_6TH_EN */
+
+#if COMP_CURRENT_FF_EN
+    we_rad_s = we;
+#endif /* COMP_CURRENT_FF_EN */
 
 #if COMP_ANGLE_DELAY_EN
-        float lead = FOC_Clamp(we * COMP_ANGLE_DELAY_S, -0.5f, 0.5f);
-
-        FOC_SinCos(lead, &cache.sin_lead, &cache.cos_lead);
-#else
-        cache.sin_lead = 0.0f;
-        cache.cos_lead = 1.0f;
+    float lead_rad = FOC_Clamp(we * COMP_ANGLE_DELAY_S, -0.5f, 0.5f);
+    FOC_SinCos(lead_rad, &lead_sin, &lead_cos);
 #endif /* COMP_ANGLE_DELAY_EN */
 
 #if COMP_PIR_6TH_EN
-        float abs_rpm = fabsf(m->speed_rpm);
-        float w_in = FadeWeight(abs_rpm, COMP_PIR_MIN_LO_RPM, COMP_PIR_MIN_HI_RPM);
-        float w_out = 1.0f - FadeWeight(abs_rpm, COMP_PIR_MAX_LO_RPM, COMP_PIR_MAX_HI_RPM);
-        float w6 = 6.0f * fabsf(we);
-        float phi6 = FOC_Clamp(w6 * COMP_PIR_LEAD_S, 0.0f, 1.05f);
+    float abs_rpm = fabsf(m->speed_rpm);
+    float gain_in = Comp_FadeWeight(abs_rpm, COMP_PIR_MIN_LO_RPM, COMP_PIR_MIN_HI_RPM);
+    float gain_out = 1.0f - Comp_FadeWeight(abs_rpm, COMP_PIR_MAX_LO_RPM, COMP_PIR_MAX_HI_RPM);
+    float w6 = 6.0f * fabsf(we);
+    float phi6 = FOC_Clamp(w6 * COMP_PIR_LEAD_S, 0.0f, 1.05f);
 
-        cache.pir_w6_dt = 2.0f * sinf(0.5f * w6 * BSP_FAST_LOOP_DT);
-        cache.pir_kr_eff = COMP_PIR_KR * w_in * w_out;
-        FOC_SinCos(phi6, &cache.pir_sin_phi, &cache.pir_cos_phi);
+    pir_kr = COMP_PIR_KR * gain_in * gain_out;
+    pir_step = 2.0f * sinf(0.5f * w6 * BSP_FAST_LOOP_DT);
+    FOC_SinCos(phi6, &pir_sin_phi, &pir_cos_phi);
 #endif /* COMP_PIR_6TH_EN */
-    }
 }
+
+/* 私有函数实现 */
+
+#if COMP_PIR_6TH_EN
+/* 单轴 6 次准谐振器：SOGI 辛欧拉离散 + 正交合成相位超前 */
+static float Pir6th_Step(PirAxis_t *p, float err_a)
+{
+    if (pir_kr <= 0.0f)
+    {
+        p->v1 = 0.0f;
+        p->v2 = 0.0f;
+        return 0.0f;
+    }
+
+    float damp = 2.0f * COMP_PIR_WC_RAD_S * BSP_FAST_LOOP_DT;
+
+    p->v1 = FOC_Clamp(p->v1 + damp * (pir_kr * err_a - p->v1) - pir_step * p->v2,
+                      -COMP_PIR_MAX_V, COMP_PIR_MAX_V);
+    p->v2 = FOC_Clamp(p->v2 + pir_step * p->v1,
+                      -COMP_PIR_MAX_V, COMP_PIR_MAX_V);
+
+    /* v2 滞后 v1 90°，cos·v1 - sin·v2 即向前超前相位 φ6 */
+    float u_out = p->v1 * pir_cos_phi - p->v2 * pir_sin_phi;
+    return FOC_Clamp(u_out, -COMP_PIR_MAX_V, COMP_PIR_MAX_V);
+}
+#endif /* COMP_PIR_6TH_EN */
+
+#if COMP_DEADTIME_EN
+/* 单相电流 -> 带符号死区占空比：按实测折线平滑过渡，大电流直接命中饱和平台 */
+static float Deadtime_Duty(float i_phase)
+{
+    float abs_i = fabsf(i_phase);
+    float ns = dt_time_ns[DT_POINT_CNT - 1U];
+
+    if (abs_i < dt_curr_a[DT_POINT_CNT - 1U])
+    {
+        for (uint32_t k = 0U; k < (DT_POINT_CNT - 1U); ++k)
+        {
+            if (abs_i <= dt_curr_a[k + 1U])
+            {
+                float ratio = (abs_i - dt_curr_a[k]) / (dt_curr_a[k + 1U] - dt_curr_a[k]);
+                ns = dt_time_ns[k] + ratio * (dt_time_ns[k + 1U] - dt_time_ns[k]);
+                break;
+            }
+        }
+    }
+
+    float duty = ns * (1.0e-9f * BSP_PWM_FREQ_HZ);
+    return (i_phase < 0.0f) ? -duty : duty;
+}
+#endif /* COMP_DEADTIME_EN */

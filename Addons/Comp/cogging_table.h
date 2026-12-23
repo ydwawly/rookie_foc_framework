@@ -1,25 +1,17 @@
 /**
-  ******************************************************************************
-  * @file    cogging_table.h
-  * @author  rookie
-  * @brief   阶段 5 Pass 3 实板双向标定双频段齿槽转矩前馈表（单位：A）
-  *          This file provides the following Flash lookup tables:
-  *           + cogging_lo_256[256]  : 1~24 阶低频表（已做 +1.5/1024 转半箱对齐，去直流与 7 阶）
-  *           + cogging_hi_1024[1024]: 25~128 阶高频表（原生 1024 网格）
-  * @note    仅由 comp.c 包含，总 Flash 占用 5 KiB（256*4 + 1024*4 B）
-  *          配套坐标系：1+2+8 阶全局线性化机械角；摩擦前馈均值 0.1571 A
-  ******************************************************************************
+  * @file cogging_table.h
+  * @brief 实板双向标定双频段齿槽转矩前馈表 (A)
+  * @note 1. cogging_lo_256[256]：1~24 阶低频表（已做 +1.5/1024 转半箱对齐，去直流与 7 阶）；
+  *       2. cogging_hi_1024[1024]：25~128 阶高频表（原生 1024 网格）；
+  *       3. 仅由 comp_board.c 包含，总 Flash 占用 5 KiB，配套 1+2+8 阶线性化机械角。
   */
 
-/* Define to prevent recursive inclusion -------------------------------------*/
 #ifndef COGGING_TABLE_H
 #define COGGING_TABLE_H
 
 #ifdef __cplusplus
 extern "C" {
-#endif
-
-/* Exported constants --------------------------------------------------------*/
+#endif /* __cplusplus */
 
 /* 1~24 阶低频齿槽表（256 点，250->450 rpm 淡出，已半箱对齐至 (j+0.5)/256） */
 static const float cogging_lo_256[256U] = {

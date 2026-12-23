@@ -327,8 +327,7 @@ static void Motor_RunCurrentLoop(Motor_t *m)
     float u_beta = 0.0f;
     FOC_InvPark(m->ud, m->uq, sin_t, cos_t, &u_alpha, &u_beta);
 
-    if (FOC_SVPWM(u_alpha, u_beta, m->vbus, BSP_PWM_DUTY_MARGIN,
-                  &m->duty_a, &m->duty_b, &m->duty_c))
+    if (FOC_SVPWM(u_alpha, u_beta, m->vbus, BSP_PWM_DUTY_MARGIN,&m->duty_a, &m->duty_b, &m->duty_c))
     {
         Comp_Duty(m, sin_t, cos_t);
     }
@@ -380,7 +379,7 @@ static void Motor_SlowLoop_1kHz(Motor_t *m)
         return;
     }
 
-    /* 3. 外环目标生成（位置 P / 速度斜坡）与输入补偿 */
+    /* 3. 外环目标生成（位置 P / 速度斜坡）与输入补偿（启用板级净化时覆盖基础差分转速） */
     if (m->mode == CTRL_MODE_POSITION)
     {
         m->vel_ref = PID_Step(&m->pid_pos, m->target_pos - m->total_pos, SLOW_LOOP_DT);
