@@ -26,8 +26,8 @@ static float spd_lpf_rpm = 0.0f; /*!< 经 36 阶净化与调度低通滤波后�
 
 #if COMP_COGGING_FF_EN
 /* 齿槽查表长度均为 2 的幂，便于用位掩码 & (size - 1) 零分支处理首尾回绕 */
-#define COGGING_LO_SIZE 256U /*!< 低频段齿槽表长（覆盖 1~18 阶空间谐波） */
-#define COGGING_HI_SIZE 1024U /*!< 高频段齿槽表长（覆盖 19~84 阶齿槽主谐波） */
+#define COGGING_LO_SIZE 256U /*!< 低频段齿槽表长（覆盖 1~24 阶空间谐波） */
+#define COGGING_HI_SIZE 1024U /*!< 高频段齿槽表长（覆盖 25~128 阶齿槽主谐波） */
 
 static float Cogging_Lookup(const float *lut, uint32_t size, float angle_rad);
 #endif /* COMP_COGGING_FF_EN */
@@ -171,7 +171,7 @@ void CompBoard_SpeedFF(Motor_t *m)
      * 2. 双频段齿槽转矩查表前馈：
      *    - 查表角提前 wm * lead_s，抵消 1 kHz 慢环 + 电流环的响应延时，让前馈力矩准确打在齿槽波峰上；
      *    - 高速时 1 kHz 慢环已无法准确跟踪高阶齿槽频率，相位滞后会变“抵消”为“放大”，
-     *      因此高频表（19~84 阶）在较低转速率先淡出，低频表（1~18 阶）在更高转速再淡出。
+     *      因此高频表（25~128 阶）在较低转速率先淡出，低频表（1~24 阶）在更高转速再淡出。
      */
     float wm = m->speed_ref * (FOC_TWO_PI / 60.0f);
     float lut_angle = FOC_WrapAngle(m->mech_angle + wm * COMP_COGGING_LEAD_S);
