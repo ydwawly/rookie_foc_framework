@@ -126,8 +126,8 @@ void Motor_UpdateCurrentPI(Motor_t *m)
   */
 bool Motor_Enable(Motor_t *m, CtrlMode_t mode)
 {
-    /* 1. 预检查：仅允许在无故障待命态下切入合法模式 */
-    if ((uint8_t)mode > (uint8_t)CTRL_MODE_POSITION ||
+    /* 1. 预检查：按无符号 32 位校验枚举边界（防 32 位枚举 ABI 窄化截断），仅允许无故障待命态切入 */
+    if ((uint32_t)mode > (uint32_t)CTRL_MODE_POSITION ||
         m->state != MOTOR_STATE_IDLE || m->fault_code != FAULT_NONE)
     {
         return false;

@@ -56,7 +56,7 @@ float PID_Step(PID_t *pid, float error, float dt)
           一旦误差反向（有助于退出饱和），立即允许退积分，避免响应迟滞与超调 */
     if (!sat_hi && !sat_lo)
     {
-        /* 积分状态直接以物理输出单位保存，因此运行时动态修改 kp/ki 不会引起输出跳变 */
+        /* 积分状态以物理输出单位保存：动态调整 ki 不会导致历史积分跳变，稳态（error=0）下改 kp/ki 亦无输出跳变 */
         pid->integral = FOC_Clamp(pid->integral + pid->ki * error * dt,
                                   -pid->out_limit, pid->out_limit);
     }
