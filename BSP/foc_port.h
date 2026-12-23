@@ -121,12 +121,12 @@ static inline void FOC_Port_SinCosWrapped(float theta_rad, float *sin_out, float
     int32_t arg_q31 = (int32_t)(norm * FOC_PORT_Q31_IN);
 
     /* 临界区仅包 3 条寄存器访问（约 60 ns），硬件自动插入等待周期 */
-    uint32_t key = FOC_CritEnter();
+    uint32_t irq = FOC_CritEnter();
 
     CORDIC->WDATA = (uint32_t)arg_q31;
     int32_t cos_q31 = (int32_t)CORDIC->RDATA;
     int32_t sin_q31 = (int32_t)CORDIC->RDATA;
-    FOC_CritExit(key);
+    FOC_CritExit(irq);
 
     *cos_out = (float)cos_q31 * FOC_PORT_Q31_OUT;
     *sin_out = (float)sin_q31 * FOC_PORT_Q31_OUT;

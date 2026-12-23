@@ -51,10 +51,14 @@ uint16_t Protect_CheckFast(float ia, float ib, float ic)
 }
 
 /**
-  * @brief 1 kHz 慢速物理保护（母线 3 ms 去抖、温度 100 ms 去抖、闭环编码器失联）
+  * @brief 1 kHz 慢速物理保护（母线、温度、编码器失联、超速与闭环堵转）
   * @param vbus 母线电压 (V)
   * @param temp_c MOS 温度 (℃)
   * @param enc_lost 编码器失联标志
+  * @param speed_rpm 实测机械转速 (rpm)
+  * @param id d 轴电流反馈 (A)
+  * @param iq q 轴电流反馈 (A)
+  * @param closed_loop 是否处于闭环模式（true 时启用堵转保护）
   * @retval 故障位组合（FaultFlags_t）
   */
 uint16_t Protect_CheckSlow(float vbus, float temp_c, bool enc_lost,

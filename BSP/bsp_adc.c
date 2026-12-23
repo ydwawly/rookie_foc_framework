@@ -166,11 +166,11 @@ void Bsp_ADC_OnInjectedIRQ(void)
 
 /**
   * @brief 读取三相相电流物理值（含零和投影抑制共模开关噪声）
-  * @param ia_a A 相电流输出指针 (A)
-  * @param ib_a B 相电流输出指针 (A)
-  * @param ic_a C 相电流输出指针 (A)
+  * @param ia A 相电流输出指针 (A)
+  * @param ib B 相电流输出指针 (A)
+  * @param ic C 相电流输出指针 (A)
   */
-void Bsp_ADC_GetCurrent(float *ia_a, float *ib_a, float *ic_a)
+void Bsp_ADC_GetCurrent(float *ia, float *ib, float *ic)
 {
     float cur_a = ((float)raw_ia - offset_a) * ADC_CURR_SCALE_A;
     float cur_b = ((float)raw_ib - offset_b) * ADC_CURR_SCALE_B;
@@ -179,9 +179,9 @@ void Bsp_ADC_GetCurrent(float *ia_a, float *ib_a, float *ic_a)
     /* 三低边对称零和投影：扣除三相共模偏置 */
     float avg_a = (cur_a + cur_b + cur_c) * (1.0f / 3.0f);
 
-    *ia_a = cur_a - avg_a;
-    *ib_a = cur_b - avg_a;
-    *ic_a = cur_c - avg_a;
+    *ia = cur_a - avg_a;
+    *ib = cur_b - avg_a;
+    *ic = cur_c - avg_a;
 }
 
 /**

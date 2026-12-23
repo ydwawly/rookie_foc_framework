@@ -54,7 +54,8 @@ static inline void Comp_SpeedOut(Motor_t *m)
 #define MOTOR_SLOW_DIV ((uint8_t)(BSP_PWM_FREQ_HZ * SLOW_LOOP_DT + 0.5f))
 
 /* 私有函数声明 --------------------------------------------------------------*/
-static void CalcCurrentPI_ZDomain(float l_h, float rs_ohm, float bw_hz, float ts_s,float *kp_out, float *ki_out);
+static void Motor_CalcCurrentPI(float l_h, float rs_ohm, float bw_hz, float ts_s,
+                                float *kp_out, float *ki_out);
 static void Motor_ResetLoops(Motor_t *m);
 static void Motor_RunCurrentLoop(Motor_t *m);
 static void Motor_SlowLoop_1kHz(Motor_t *m);
@@ -102,8 +103,8 @@ void Motor_UpdateCurrentPI(Motor_t *m)
     float kp_q = 0.0f;
     float ki_q = 0.0f;
 
-    CalcCurrentPI_ZDomain(m->ld, m->rs, CURRENT_LOOP_BW_HZ, BSP_FAST_LOOP_DT, &kp_d, &ki_d);
-    CalcCurrentPI_ZDomain(m->lq, m->rs, CURRENT_LOOP_BW_HZ, BSP_FAST_LOOP_DT, &kp_q, &ki_q);
+    Motor_CalcCurrentPI(m->ld, m->rs, CURRENT_LOOP_BW_HZ, BSP_FAST_LOOP_DT, &kp_d, &ki_d);
+    Motor_CalcCurrentPI(m->lq, m->rs, CURRENT_LOOP_BW_HZ, BSP_FAST_LOOP_DT, &kp_q, &ki_q);
 
     PID_Init(&m->pid_id, kp_d, ki_d, u_lim);
     PID_Init(&m->pid_iq, kp_q, ki_q, u_lim);
@@ -135,10 +136,10 @@ bool Motor_Enable(Motor_t *m, CtrlMode_t mode)
         return false;
     }
 
-    uint32_t key = FOC_CritEnter();
+    uint32_t irq = FOC_CritEnter();
     if (m->state != MOTOR_STATE_IDLE || m->fault_code != FAULT_NONE)
     {
-        FOC_CritExit(key);
+        FOC_CritExit(irq);
         return false;
     }
 
@@ -147,7 +148,7 @@ bool Motor_Enable(Motor_t *m, CtrlMode_t mode)
     Motor_ResetLoops(m);
 
     /* 无扰切入：速度参考从当前转速起步，位置模式锁定当前位置防突跳 */
-    m->vel_ref = m->speed_rpm;
+    m->speed_ref = m->speed_rpm;
     if (mode == CTRL_MODE_POSITION)
     {
         m->target_pos = m->total_pos;
@@ -155,13 +156,13 @@ bool Motor_Enable(Motor_t *m, CtrlMode_t mode)
 
     if (!Bsp_PWM_Enable())
     {
-        FOC_CritExit(key);
+        FOC_CritExit(irq);
         return false;
     }
 
     m->mode = mode;
     m->state = MOTOR_STATE_RUN;
-    FOC_CritExit(key);
+    FOC_CritExit(irq);
     return true;
 }
 
@@ -171,7 +172,7 @@ bool Motor_Enable(Motor_t *m, CtrlMode_t mode)
   */
 void Motor_Disable(Motor_t *m)
 {
-    uint32_t key = FOC_CritEnter();
+    uint32_t irq = FOC_CritEnter();
     Bsp_PWM_Disable();
     Motor_ResetLoops(m);
     m->duty_a = 0.5f;
@@ -182,7 +183,7 @@ void Motor_Disable(Motor_t *m)
     {
         m->state = MOTOR_STATE_IDLE;
     }
-    FOC_CritExit(key);
+    FOC_CritExit(irq);
 }
 
 /**
@@ -192,7 +193,7 @@ void Motor_Disable(Motor_t *m)
   */
 void Motor_Fault(Motor_t *m, uint16_t fault_bits)
 {
-    uint32_t key = FOC_CritEnter();
+    uint32_t irq = FOC_CritEnter();
     Bsp_PWM_Disable();
     m->fault_code |= fault_bits;
     m->state = MOTOR_STATE_FAULT;
@@ -200,7 +201,7 @@ void Motor_Fault(Motor_t *m, uint16_t fault_bits)
     m->target_iq = 0.0f;
     m->id_ref = 0.0f;
     m->iq_ref = 0.0f;
-    FOC_CritExit(key);
+    FOC_CritExit(irq);
 }
 
 /**
@@ -223,12 +224,12 @@ bool Motor_ClearFault(Motor_t *m)
         return false;
     }
 
-    uint32_t key = FOC_CritEnter();
+    uint32_t irq = FOC_CritEnter();
     Bsp_PWM_Disable();
     m->fault_code = FAULT_NONE;
     m->state = MOTOR_STATE_IDLE;
     Protect_Reset();
-    FOC_CritExit(key);
+    FOC_CritExit(irq);
     return true;
 }
 
@@ -260,7 +261,8 @@ void Motor_FastLoop_20kHz(Motor_t *m)
 /* 私有函数实现 --------------------------------------------------------------*/
 
 /* 离散 Z 域精确零极点对消整定：a = exp(-Rs*Ts/L), k_ol = 1 - exp(-wc*Ts) */
-static void CalcCurrentPI_ZDomain(float l_h, float rs_ohm, float bw_hz, float ts_s,float *kp_out, float *ki_out)
+static void Motor_CalcCurrentPI(float l_h, float rs_ohm, float bw_hz, float ts_s,
+                                float *kp_out, float *ki_out)
 {
     float wc = FOC_TWO_PI * bw_hz;
     float a = expf(-rs_ohm * ts_s / l_h);
@@ -382,19 +384,19 @@ static void Motor_SlowLoop_1kHz(Motor_t *m)
     /* 3. 外环目标生成（位置 P / 速度斜坡）与输入补偿（启用板级净化时覆盖基础差分转速） */
     if (m->mode == CTRL_MODE_POSITION)
     {
-        m->vel_ref = PID_Step(&m->pid_pos, m->target_pos - m->total_pos, SLOW_LOOP_DT);
+        m->speed_ref = PID_Step(&m->pid_pos, m->target_pos - m->total_pos, SLOW_LOOP_DT);
     }
     else if (m->mode == CTRL_MODE_SPEED)
     {
-        float vel_cmd = FOC_Clamp(m->target_vel, -MOTOR_MAX_SPEED_RPM, MOTOR_MAX_SPEED_RPM);
-        m->vel_ref = FOC_RampTo(m->vel_ref, vel_cmd, SPEED_ACCEL_RPM_S * SLOW_LOOP_DT);
+        float speed_cmd = FOC_Clamp(m->target_speed, -MOTOR_MAX_SPEED_RPM, MOTOR_MAX_SPEED_RPM);
+        m->speed_ref = FOC_RampTo(m->speed_ref, speed_cmd, SPEED_ACCEL_RPM_S * SLOW_LOOP_DT);
     }
     Comp_SpeedIn(m);
 
     /* 4. 速度环 PI 生成基本 q 轴电流参考与输出补偿 */
     if (m->mode == CTRL_MODE_SPEED || m->mode == CTRL_MODE_POSITION)
     {
-        m->iq_ref = PID_Step(&m->pid_speed, m->vel_ref - m->speed_rpm, SLOW_LOOP_DT);
+        m->iq_ref = PID_Step(&m->pid_speed, m->speed_ref - m->speed_rpm, SLOW_LOOP_DT);
     }
     Comp_SpeedOut(m);
 }
@@ -417,7 +419,7 @@ static void Motor_ResetLoops(Motor_t *m)
     Protect_Reset();
     Comp_Reset();
 
-    m->vel_ref = 0.0f;
+    m->speed_ref = 0.0f;
     m->ud = 0.0f;
     m->uq = 0.0f;
     m->target_id = 0.0f;

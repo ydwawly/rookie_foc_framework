@@ -43,11 +43,11 @@ typedef struct
     float openloop_uq; /*!< 开环 q 轴电压指令 (V) */
     float target_id; /*!< 闭环 d 轴电流给定 (A)，常规为 0 */
     float target_iq; /*!< 力矩模式 q 轴电流给定 (A) */
-    float target_vel; /*!< 速度模式目标转速 (rpm) */
+    float target_speed; /*!< 速度模式目标转速 (rpm) */
     float target_pos; /*!< 位置模式目标累计位置 (rad) */
 
     /* [3] 算法参考与输出（供调试与补偿层读写） */
-    float vel_ref; /*!< 速度环参考转速 (rpm)，斜坡平滑后 */
+    float speed_ref; /*!< 速度环参考转速 (rpm)，斜坡平滑后 */
     float id_ref; /*!< 电流环实际 d 轴电流参考 (A) */
     float iq_ref; /*!< 电流环实际 q 轴电流参考 (A) */
     float ud; /*!< d 轴电压指令 (V) */

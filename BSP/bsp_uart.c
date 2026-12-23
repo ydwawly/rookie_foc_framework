@@ -21,7 +21,7 @@ bool Bsp_Uart_IsTxReady(void)
   * @param size 帧长度 (字节)
   * @retval true DMA 已接收请求
   */
-bool Bsp_Uart_SendDma(const uint8_t *data, uint16_t size)
+bool Bsp_Uart_SendDMA(const uint8_t *data, uint16_t size)
 {
     return HAL_UART_Transmit_DMA(&huart1, data, size) == HAL_OK;
 }

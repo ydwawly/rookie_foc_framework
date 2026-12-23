@@ -14,7 +14,7 @@ extern "C" {
 
 bool Bsp_ADC_Init(void);
 void Bsp_ADC_OnInjectedIRQ(void);
-void Bsp_ADC_GetCurrent(float *ia_a, float *ib_a, float *ic_a);
+void Bsp_ADC_GetCurrent(float *ia, float *ib, float *ic);
 float Bsp_ADC_GetVbus(void);
 void Bsp_ADC_UpdateTempC(void);
 float Bsp_ADC_GetTempC(void);

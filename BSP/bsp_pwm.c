@@ -69,7 +69,7 @@ void Bsp_PWM_Init(void)
   */
 bool Bsp_PWM_Enable(void)
 {
-    uint32_t key = FOC_CritEnter();
+    uint32_t irq = FOC_CritEnter();
 
     /* 1. 屏蔽 EXTI2 防止正常切换误报故障，并将三相占空比置中点零电压 */
     EXTI->IMR1 &= ~DRV_ERROR_Pin;
@@ -91,12 +91,12 @@ bool Bsp_PWM_Enable(void)
         NVIC_ClearPendingIRQ(DRV_ERROR_EXTI_IRQn);
         EXTI->IMR1 |= DRV_ERROR_Pin;
         pwm_enabled = true;
-        FOC_CritExit(key);
+        FOC_CritExit(irq);
         return true;
     }
 
     Bsp_PWM_Disable();
-    FOC_CritExit(key);
+    FOC_CritExit(irq);
     return false;
 }
 
@@ -105,7 +105,7 @@ bool Bsp_PWM_Enable(void)
   */
 void Bsp_PWM_Disable(void)
 {
-    uint32_t key = FOC_CritEnter();
+    uint32_t irq = FOC_CritEnter();
 
     /* 先屏蔽 EXTI2：拉低 PRE# 会将 ERROR 置高，避免触发自身故障中断 */
     EXTI->IMR1 &= ~DRV_ERROR_Pin;
@@ -121,7 +121,7 @@ void Bsp_PWM_Disable(void)
     NVIC_ClearPendingIRQ(DRV_ERROR_EXTI_IRQn);
     PWM_SetCenterDuty();
 
-    FOC_CritExit(key);
+    FOC_CritExit(irq);
 }
 
 /**
@@ -158,7 +158,7 @@ bool Bsp_PWM_SetDuty(float duty_a, float duty_b, float duty_c)
     uint32_t ccr3 = (uint32_t)(PWM_ClampDuty(duty_c) * pwm_arr);
 
     /* 短临界区原子门控：已被高优先级故障关断时不再覆盖 CCR */
-    uint32_t key = FOC_CritEnter();
+    uint32_t irq = FOC_CritEnter();
 
     if (pwm_enabled)
     {
@@ -167,7 +167,7 @@ bool Bsp_PWM_SetDuty(float duty_a, float duty_b, float duty_c)
         TIM8->CCR3 = ccr3;
     }
 
-    FOC_CritExit(key);
+    FOC_CritExit(irq);
     return true;
 }
 

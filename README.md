@@ -34,17 +34,17 @@
 
 | 控制模式 (`cmd_mode`) | 有效用户输入 | 算法自动生成的参考 | 建议观察变量 | 注意事项 |
 |---|---|---|---|---|
-| `0`: 开环电压 (`OPENLOOP`) | `motor.openloop_rpm`、`motor.openloop_uq` | 积分生成 `elec_angle` | `elec_angle`, `uq`, `speed_rpm` | 不依赖编码器；修改 `target_vel` 无效 |
+| `0`: 开环电压 (`OPENLOOP`) | `motor.openloop_rpm`、`motor.openloop_uq` | 积分生成 `elec_angle` | `elec_angle`, `uq`, `speed_rpm` | 不依赖编码器；修改 `target_speed` 无效 |
 | `1`: 力矩/电流 (`TORQUE`) | `motor.target_iq` (进阶 `target_id`) | `iq_ref = clamp(target_iq)` | `iq_ref`, `iq`, `id` | 使能瞬间会先清零，运行后再给定电流 |
-| `2`: 速度 (`SPEED`) | `motor.target_vel` (rpm) | 慢环生成 `vel_ref` → `iq_ref` | `vel_ref`, `speed_rpm`, `iq_ref`, `iq` | 修改 `target_iq` 不生效；启用 `FOC_ENABLE_COMP` 后自动叠加齿槽/摩擦前馈 |
-| `3`: 位置 (`POSITION`) | `motor.target_pos` (rad) | 位置 P 生成 `vel_ref` → `iq_ref` | `target_pos`, `total_pos`, `vel_ref` | 使能瞬间自动锁定当前位置，防上电突跳 |
+| `2`: 速度 (`SPEED`) | `motor.target_speed` (rpm) | 慢环生成 `speed_ref` → `iq_ref` | `speed_ref`, `speed_rpm`, `iq_ref`, `iq` | 修改 `target_iq` 不生效；启用 `FOC_ENABLE_COMP` 后自动叠加齿槽/摩擦前馈 |
+| `3`: 位置 (`POSITION`) | `motor.target_pos` (rad) | 位置 P 生成 `speed_ref` → `iq_ref` | `target_pos`, `total_pos`, `speed_ref` | 使能瞬间自动锁定当前位置，防上电突跳 |
 
 ### 启停命令 (`cmd_enable`) 与状态灯
 
 - `cmd_enable`: `0 = 停机`、`1 = 按 cmd_mode 启动`、`2 = 清除故障`、`3 = 静态参数辨识`
 - **运行中修改 `cmd_mode` 不会热切换**，需先停机再切换模式重新启动；若输入非法模式值，系统会拒绝启动。
 - **RGB 状态灯**：绿 = 待命 (`IDLE`)，蓝 = 运行 (`RUN`)，黄 = 参数辨识 (`CALIB`)，红 = 故障锁存 (`FAULT`)。
-- **VOFA+ JustFloat 8 通道（USART1 2 Mbps）**：`[0] vel_ref`, `[1] speed_rpm`, `[2] iq_ref`, `[3] iq`, `[4] id`, `[5] elec_angle`, `[6] vbus`, `[7] temp_c`。
+- **VOFA+ JustFloat 8 通道（USART1 2 Mbps）**：`[0] speed_ref`, `[1] speed_rpm`, `[2] iq_ref`, `[3] iq`, `[4] id`, `[5] elec_angle`, `[6] vbus`, `[7] temp_c`。
 
 ---
 
@@ -53,7 +53,7 @@
 1. **电压开环**：设为 `FOC_ENABLE_COMP = 0`，运行模式 `0`，核对 `elec_angle`、`mech_angle` 与极对数方向。
 2. **坐标变换与调制**：对照教材框图精读 `FOC_Core/foc_math.c` 与 `Motor_FastLoop_20kHz()`。
 3. **电流闭环**：运行模式 `1`，给小电流（如 `target_iq = 0.3f`）观察 `iq_ref` 与 `iq` 跟踪。
-4. **速度与位置闭环**：运行模式 `2` / `3`，观察 `vel_ref` 斜坡与三环串级关系。
+4. **速度与位置闭环**：运行模式 `2` / `3`，观察 `speed_ref` 斜坡与三环串级关系。
 5. **静态参数辨识**：确认极对数且启用辨识后，在待命态下置 `cmd_enable = 3`，阅读 `Addons/Calib/` 理解电零位、Rs、Ld、Lq 辨识流程。
 6. **切回满血模式做 A/B 对比**：将 `FOC_ENABLE_COMP` 设为 `1`，逐项对比死区、角度超前、解耦前馈与齿槽补偿带来的波形变化。
 

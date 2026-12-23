@@ -58,7 +58,7 @@ void CompBoard_SpeedIn(Motor_t *m)
     {
         if (m->mode == CTRL_MODE_SPEED || m->mode == CTRL_MODE_POSITION)
         {
-            ref_rpm = m->vel_ref;
+            ref_rpm = m->speed_ref;
         }
         else if (m->mode == CTRL_MODE_TORQUE && spd_inited)
         {
@@ -137,14 +137,14 @@ void CompBoard_SpeedFF(Motor_t *m)
         return;
     }
 
-    float abs_rpm = fabsf(m->vel_ref);
+    float abs_rpm = fabsf(m->speed_ref);
     float iq_fric = 0.0f;
     if (abs_rpm >= COMP_COGGING_DEADBAND_RPM)
     {
-        iq_fric = (m->vel_ref > 0.0f) ? COMP_COGGING_FRIC_A : -COMP_COGGING_FRIC_A;
+        iq_fric = (m->speed_ref > 0.0f) ? COMP_COGGING_FRIC_A : -COMP_COGGING_FRIC_A;
     }
 
-    float wm = m->vel_ref * (FOC_TWO_PI / 60.0f);
+    float wm = m->speed_ref * (FOC_TWO_PI / 60.0f);
     float lut_angle = FOC_WrapAngle(m->mech_angle + wm * COMP_COGGING_LEAD_S);
     float gain_lo = 1.0f - Comp_FadeWeight(abs_rpm, COMP_COGGING_LO_FADE_LO_RPM, COMP_COGGING_LO_FADE_HI_RPM);
     float gain_hi = 1.0f - Comp_FadeWeight(abs_rpm, COMP_COGGING_HI_FADE_LO_RPM, COMP_COGGING_HI_FADE_HI_RPM);

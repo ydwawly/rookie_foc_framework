@@ -30,7 +30,7 @@ bool Bsp_Init(void)
     FOC_Port_MathInit();
 
     /* 2. 初始化基础人机外设（RGB 状态灯与板载按键 GPIO） */
-    Bsp_Led_Init();
+    Bsp_LED_Init();
     Bsp_Gpio_Init();
 
     /* 3. 启动编码器 SPI 与 TIM8 PWM 载波（功率级门极保持锁存关断） */
@@ -41,7 +41,7 @@ bool Bsp_Init(void)
     Bsp_DelayMs(BSP_STARTUP_SETTLE_MS);
     if (!Bsp_ADC_Init())
     {
-        Bsp_Led_SetRGB(BSP_INIT_ERR_LED_R, 0U, 0U);
+        Bsp_LED_SetRGB(BSP_INIT_ERR_LED_R, 0U, 0U);
         return false;
     }
 

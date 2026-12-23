@@ -40,13 +40,13 @@ static float pir_cos_phi = 1.0f; /*!< 6 次谐波相位超前 cos(φ6) */
 #endif /* COMP_PIR_6TH_EN */
 
 #if COMP_DEADTIME_EN
-#define DT_OL_LPF_ALPHA ((FOC_TWO_PI * COMP_DEADTIME_OL_LPF_HZ * BSP_FAST_LOOP_DT) / \
-                         (1.0f + FOC_TWO_PI * COMP_DEADTIME_OL_LPF_HZ * BSP_FAST_LOOP_DT))
+#define DEADTIME_OL_LPF_ALPHA ((FOC_TWO_PI * COMP_DEADTIME_OL_LPF_HZ * BSP_FAST_LOOP_DT) / \
+                               (1.0f + FOC_TWO_PI * COMP_DEADTIME_OL_LPF_HZ * BSP_FAST_LOOP_DT))
 
 static const float dt_curr_a[] = COMP_DEADTIME_CURR_A;
 static const float dt_time_ns[] = COMP_DEADTIME_TIME_NS;
-#define DT_POINT_CNT (sizeof(dt_curr_a) / sizeof(dt_curr_a[0]))
-_Static_assert(sizeof(dt_curr_a) == sizeof(dt_time_ns) && DT_POINT_CNT >= 2U,
+#define DEADTIME_POINT_CNT (sizeof(dt_curr_a) / sizeof(dt_curr_a[0]))
+_Static_assert(sizeof(dt_curr_a) == sizeof(dt_time_ns) && DEADTIME_POINT_CNT >= 2U,
                "Deadtime curve table size mismatch");
 
 static float ol_id_lpf = 0.0f; /*!< 开环低通 d 轴电流 (A) */
@@ -144,8 +144,8 @@ void Comp_Duty(Motor_t *m, float sin_t, float cos_t)
     /* 1. 开环没有电流目标，用低通滤波后的实测 dq 电流代表电流方向 */
     if (m->mode == CTRL_MODE_OPENLOOP)
     {
-        ol_id_lpf += DT_OL_LPF_ALPHA * (m->id - ol_id_lpf);
-        ol_iq_lpf += DT_OL_LPF_ALPHA * (m->iq - ol_iq_lpf);
+        ol_id_lpf += DEADTIME_OL_LPF_ALPHA * (m->id - ol_id_lpf);
+        ol_iq_lpf += DEADTIME_OL_LPF_ALPHA * (m->iq - ol_iq_lpf);
         id_ref = ol_id_lpf;
         iq_ref = ol_iq_lpf;
     }
@@ -253,10 +253,8 @@ static float Pir6th_Step(PirAxis_t *p, float err_a)
 
     float damp = 2.0f * COMP_PIR_WC_RAD_S * BSP_FAST_LOOP_DT;
 
-    p->v1 = FOC_Clamp(p->v1 + damp * (pir_kr * err_a - p->v1) - pir_step * p->v2,
-                      -COMP_PIR_MAX_V, COMP_PIR_MAX_V);
-    p->v2 = FOC_Clamp(p->v2 + pir_step * p->v1,
-                      -COMP_PIR_MAX_V, COMP_PIR_MAX_V);
+    p->v1 = FOC_Clamp(p->v1 + damp * (pir_kr * err_a - p->v1) - pir_step * p->v2,-COMP_PIR_MAX_V, COMP_PIR_MAX_V);
+    p->v2 = FOC_Clamp(p->v2 + pir_step * p->v1,-COMP_PIR_MAX_V, COMP_PIR_MAX_V);
 
     /* v2 滞后 v1 90°，cos·v1 - sin·v2 即向前超前相位 φ6 */
     float u_out = p->v1 * pir_cos_phi - p->v2 * pir_sin_phi;
@@ -269,11 +267,11 @@ static float Pir6th_Step(PirAxis_t *p, float err_a)
 static float Deadtime_Duty(float i_phase)
 {
     float abs_i = fabsf(i_phase);
-    float ns = dt_time_ns[DT_POINT_CNT - 1U];
+    float ns = dt_time_ns[DEADTIME_POINT_CNT - 1U];
 
-    if (abs_i < dt_curr_a[DT_POINT_CNT - 1U])
+    if (abs_i < dt_curr_a[DEADTIME_POINT_CNT - 1U])
     {
-        for (uint32_t k = 0U; k < (DT_POINT_CNT - 1U); ++k)
+        for (uint32_t k = 0U; k < (DEADTIME_POINT_CNT - 1U); ++k)
         {
             if (abs_i <= dt_curr_a[k + 1U])
             {

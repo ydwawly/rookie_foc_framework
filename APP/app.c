@@ -56,12 +56,12 @@ void App_Init(void)
     Motor_Init(&motor);
     motor.openloop_rpm = 30.0f;
     motor.openloop_uq = 1.0f;
-    motor.target_vel = 60.0f;
+    motor.target_speed = 60.0f;
 
     FOC_DMB();
     foc_ready = true;
 
-    Bsp_Led_SetRGB(0U, 300U, 0U);
+    Bsp_LED_SetRGB(0U, 300U, 0U);
     last_vofa_ms = Bsp_GetTickMs();
     last_ui_ms = last_vofa_ms;
 }
@@ -85,7 +85,7 @@ void App_Loop(void)
         Bsp_ADC_UpdateTempC();
         float ch[8] =
         {
-            motor.vel_ref, motor.speed_rpm, motor.iq_ref, motor.iq,
+            motor.speed_ref, motor.speed_rpm, motor.iq_ref, motor.iq,
             motor.id, motor.elec_angle, motor.vbus, motor.temp_c
         };
         (void)Mod_Vofa_Send(ch, 8U);
@@ -231,5 +231,5 @@ static void App_UiTask_100Hz(void)
     /* 4. 刷新 RGB 状态灯 */
     prev_state = motor.state;
     uint8_t idx = (prev_state <= MOTOR_STATE_CALIB) ? (uint8_t)prev_state : (uint8_t)MOTOR_STATE_FAULT;
-    Bsp_Led_SetRGB(led_rgb[idx][0], led_rgb[idx][1], led_rgb[idx][2]);
+    Bsp_LED_SetRGB(led_rgb[idx][0], led_rgb[idx][1], led_rgb[idx][2]);
 }

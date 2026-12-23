@@ -21,10 +21,10 @@ CalibResult_t calib_res;
 /* 私有变量 */
 /* 极对数由 MOTOR_POLE_PAIRS 提供，未知时禁止启动辨识。 */
 #define CALIB_LS_SIN_OMEGA_TS 0.3090169944f
-#define CALIB_ZERO_MIN_COHERENCE 0.75f
+#define CALIB_STAGE_ZERO_MIN_COHERENCE 0.75f
 _Static_assert(LS_PERIOD == 20U, "Update CALIB_LS_SIN_OMEGA_TS for the new period");
 
-static volatile CalibStage_t stage = CALIB_IDLE;
+static volatile CalibStage_t stage = CALIB_STAGE_IDLE;
 static Motor_t *calib_motor = NULL;
 static uint32_t rest_cnt = 0U; /* 实验间 0 V 休止倒计时 */
 static float u_delay_alpha[2]; /* 2 拍前电压指令（对齐 PWM-to-ADC 延时） */
@@ -35,9 +35,12 @@ static CalibLs_t ls;
 
 /* 私有函数声明 */
 static void Calib_Fail(void);
-static CalibTick_t Run_Zero(float raw_angle, float i_alpha, float i_beta,float *u_alpha, float *u_beta);
-static CalibTick_t Run_Rs(float mech, float i_alpha, float u_app_alpha, float *u_alpha);
-static CalibTick_t Run_Ls(float mech, float i_alpha, float i_beta,float u_app_alpha, float u_app_beta,float *u_alpha, float *u_beta);
+static CalibTick_t Calib_RunZero(float raw_angle, float i_alpha, float i_beta,
+                                 float *u_alpha, float *u_beta);
+static CalibTick_t Calib_RunRs(float mech, float i_alpha, float u_app_alpha, float *u_alpha);
+static CalibTick_t Calib_RunLs(float mech, float i_alpha, float i_beta,
+                               float u_app_alpha, float u_app_beta,
+                               float *u_alpha, float *u_beta);
 
 /* 对外函数 */
 
@@ -49,7 +52,7 @@ static CalibTick_t Run_Ls(float mech, float i_alpha, float i_beta,float u_app_al
 bool Calib_StartStatic(Motor_t *m)
 {
     if (m == NULL || m->state != MOTOR_STATE_IDLE ||
-        m->fault_code != FAULT_NONE || stage != CALIB_IDLE)
+        m->fault_code != FAULT_NONE || stage != CALIB_STAGE_IDLE)
     {
         return false;
     }
@@ -64,7 +67,7 @@ bool Calib_StartStatic(Motor_t *m)
 
     uint32_t irq = FOC_CritEnter();
     if (m->state != MOTOR_STATE_IDLE || m->fault_code != FAULT_NONE ||
-        stage != CALIB_IDLE || !Bsp_PWM_Enable())
+        stage != CALIB_STAGE_IDLE || !Bsp_PWM_Enable())
     {
         FOC_CritExit(irq);
         return false;
@@ -77,11 +80,11 @@ bool Calib_StartStatic(Motor_t *m)
 
     zero.sign = 1;
     rest_cnt = 0U;
-    calib_res.status = CALIB_ST_RUNNING;
+    calib_res.status = CALIB_STATUS_RUNNING;
     calib_motor = m;
     m->state = MOTOR_STATE_CALIB;
     FOC_DMB();
-    stage = CALIB_ZERO;
+    stage = CALIB_STAGE_ZERO;
     FOC_CritExit(irq);
     return true;
 }
@@ -92,7 +95,7 @@ bool Calib_StartStatic(Motor_t *m)
 void Calib_Abort(void)
 {
     uint32_t irq = FOC_CritEnter();
-    if (stage != CALIB_IDLE)
+    if (stage != CALIB_STAGE_IDLE)
     {
         Calib_Fail();
     }
@@ -105,7 +108,7 @@ void Calib_Abort(void)
   */
 bool Calib_IsRunning(void)
 {
-    return (stage != CALIB_IDLE);
+    return (stage != CALIB_STAGE_IDLE);
 }
 
 /**
@@ -114,12 +117,12 @@ bool Calib_IsRunning(void)
   */
 void Calib_Process(Motor_t *m)
 {
-    if (m == NULL || stage == CALIB_IDLE || m->state != MOTOR_STATE_CALIB)
+    if (m == NULL || stage == CALIB_STAGE_IDLE || m->state != MOTOR_STATE_CALIB)
     {
         return;
     }
 
-    if (stage == CALIB_APPLY_PI)
+    if (stage == CALIB_STAGE_APPLY_PI)
     {
         m->encoder_sign = calib_res.encoder_sign;
         m->elec_zero = calib_res.elec_zero;
@@ -129,12 +132,12 @@ void Calib_Process(Motor_t *m)
         Motor_UpdateCurrentPI(m);
 
         uint32_t irq = FOC_CritEnter();
-        if (stage == CALIB_APPLY_PI && m->state == MOTOR_STATE_CALIB)
+        if (stage == CALIB_STAGE_APPLY_PI && m->state == MOTOR_STATE_CALIB)
         {
             m->state = MOTOR_STATE_IDLE;
             calib_motor = NULL;
-            calib_res.status = CALIB_ST_OK;
-            stage = CALIB_IDLE;
+            calib_res.status = CALIB_STATUS_OK;
+            stage = CALIB_STAGE_IDLE;
         }
         FOC_CritExit(irq);
         return;
@@ -154,7 +157,7 @@ void Calib_Process(Motor_t *m)
 void Calib_FastTick_20kHz(Motor_t *m)
 {
     CalibStage_t cur = stage;
-    if (cur == CALIB_IDLE || cur == CALIB_APPLY_PI || m->state != MOTOR_STATE_CALIB)
+    if (cur == CALIB_STAGE_IDLE || cur == CALIB_STAGE_APPLY_PI || m->state != MOTOR_STATE_CALIB)
     {
         return;
     }
@@ -177,7 +180,7 @@ void Calib_FastTick_20kHz(Motor_t *m)
     float i_beta = 0.0f;
     FOC_Clarke(m->ia, m->ib, &i_alpha, &i_beta);
 
-    float mech = (cur != CALIB_ZERO)
+    float mech = (cur != CALIB_STAGE_ZERO)
                  ? FOC_WrapAngle((float)calib_res.encoder_sign * raw_angle)
                  : raw_angle;
     float u_alpha = 0.0f;
@@ -190,7 +193,7 @@ void Calib_FastTick_20kHz(Motor_t *m)
     {
         if (--rest_cnt == 0U)
         {
-            if (cur == CALIB_RS)
+            if (cur == CALIB_STAGE_RS)
             {
                 memset(&rs, 0, sizeof(rs));
                 rs.start_mech = mech;
@@ -198,28 +201,28 @@ void Calib_FastTick_20kHz(Motor_t *m)
             else
             {
                 memset(&ls, 0, sizeof(ls));
-                ls.is_d = (cur == CALIB_LD);
+                ls.is_d = (cur == CALIB_STAGE_LD);
                 ls.start_mech = mech;
                 float th_e = FOC_WrapAngle((float)MOTOR_POLE_PAIRS * mech - calib_res.elec_zero);
                 FOC_SinCos(th_e, &ls.lock_s, &ls.lock_c);
             }
         }
     }
-    else if (cur == CALIB_ZERO)
+    else if (cur == CALIB_STAGE_ZERO)
     {
-        ret = Run_Zero(raw_angle, i_alpha, i_beta, &u_alpha, &u_beta);
+        ret = Calib_RunZero(raw_angle, i_alpha, i_beta, &u_alpha, &u_beta);
     }
-    else if (cur == CALIB_RS)
+    else if (cur == CALIB_STAGE_RS)
     {
         float u_app_alpha = 0.45f * u_delay_alpha[0] + 0.55f * u_delay_alpha[1];
-        ret = Run_Rs(mech, i_alpha, u_app_alpha, &u_alpha);
+        ret = Calib_RunRs(mech, i_alpha, u_app_alpha, &u_alpha);
     }
     else
     {
         /* 2 拍电压指令 0.45/0.55 加权，对齐 PWM-to-ADC 采样延时 */
         float u_app_alpha = 0.45f * u_delay_alpha[0] + 0.55f * u_delay_alpha[1];
         float u_app_beta = 0.45f * u_delay_beta[0] + 0.55f * u_delay_beta[1];
-        ret = Run_Ls(mech, i_alpha, i_beta, u_app_alpha, u_app_beta, &u_alpha, &u_beta);
+        ret = Calib_RunLs(mech, i_alpha, i_beta, u_app_alpha, u_app_beta, &u_alpha, &u_beta);
     }
 
     /* 3. SVPWM 调制并原子提交（防止外部故障抢占复活状态） */
@@ -235,12 +238,12 @@ void Calib_FastTick_20kHz(Motor_t *m)
         {
             Calib_Fail();
         }
-        else if (ret == CALIB_TICK_DONE && cur == CALIB_LQ)
+        else if (ret == CALIB_TICK_DONE && cur == CALIB_STAGE_LQ)
         {
             Bsp_PWM_Disable();
             m->pos_inited = false;
             m->speed_rpm = 0.0f;
-            stage = CALIB_APPLY_PI;
+            stage = CALIB_STAGE_APPLY_PI;
         }
         else if (!Bsp_PWM_SetDuty(da, db, dc))
         {
@@ -266,7 +269,8 @@ void Calib_FastTick_20kHz(Motor_t *m)
 /* 私有函数实现 */
 
 /* 实验 1：双向电零位与编码器方向辨识 */
-static CalibTick_t Run_Zero(float raw_angle, float i_alpha, float i_beta,float *u_alpha, float *u_beta)
+static CalibTick_t Calib_RunZero(float raw_angle, float i_alpha, float i_beta,
+                                 float *u_alpha, float *u_beta)
 {
     float theta = 0.0f;
 
@@ -294,12 +298,12 @@ static CalibTick_t Run_Zero(float raw_angle, float i_alpha, float i_beta,float *
             theta = FOC_WrapAngle(FOC_TWO_PI * ((float)zero.tick / (float)ZERO_CYC_TICKS));
             if (zero.tick == (ZERO_CYC_TICKS / 4U))
             {
-                float d_ang = FOC_WrapPi(raw_angle - zero.start_raw);
-                if (fabsf(d_ang) < 0.03f)
+                float d_angle = FOC_WrapPi(raw_angle - zero.start_raw);
+                if (fabsf(d_angle) < 0.03f)
                 {
                     return CALIB_TICK_FAIL;
                 }
-                zero.sign = (d_ang > 0.0f) ? 1 : -1;
+                zero.sign = (d_angle > 0.0f) ? 1 : -1;
             }
             if (zero.tick >= ZERO_CYC_TICKS)
             {
@@ -338,7 +342,7 @@ static CalibTick_t Run_Zero(float raw_angle, float i_alpha, float i_beta,float *
             }
             if (++zero.tick >= ZERO_SWEEP_TICKS)
             {
-                float min_norm = CALIB_ZERO_MIN_COHERENCE * (float)(ZERO_SWEEP_TICKS - ZERO_CYC_TICKS);
+                float min_norm = CALIB_STAGE_ZERO_MIN_COHERENCE * (float)(ZERO_SWEEP_TICKS - ZERO_CYC_TICKS);
                 float min_energy = min_norm * min_norm;
                 float fwd_energy = zero.fwd_cos * zero.fwd_cos + zero.fwd_sin * zero.fwd_sin;
                 float bwd_energy = zero.bwd_cos * zero.bwd_cos + zero.bwd_sin * zero.bwd_sin;
@@ -373,14 +377,15 @@ static CalibTick_t Run_Zero(float raw_angle, float i_alpha, float i_beta,float *
     float tgt_i = (zero.step == ZERO_PREPULL)
                   ? (ZERO_CURR_A * fminf(1.0f, (float)zero.tick / 2000.0f))
                   : ZERO_CURR_A;
-    zero.v_out = FOC_Clamp(zero.v_out + (tgt_i - id) * 10.0f * BSP_FAST_LOOP_DT,0.0f, ZERO_MAX_VOLT_V);
+    zero.v_out = FOC_Clamp(zero.v_out + (tgt_i - id) * 10.0f * BSP_FAST_LOOP_DT,
+                           0.0f, ZERO_MAX_VOLT_V);
     *u_alpha = zero.v_out * c;
     *u_beta = zero.v_out * s;
     return CALIB_TICK_RUN;
 }
 
 /* 实验 2：双档差分相电阻 Rs = (U2 - U1) / (I2 - I1) */
-static CalibTick_t Run_Rs(float mech, float i_alpha, float u_app_alpha, float *u_alpha)
+static CalibTick_t Calib_RunRs(float mech, float i_alpha, float u_app_alpha, float *u_alpha)
 {
     if (fabsf(FOC_WrapPi(mech - rs.start_mech)) > CALIB_MAX_MOVE_RAD)
     {
@@ -449,7 +454,9 @@ static CalibTick_t Run_Rs(float mech, float i_alpha, float u_app_alpha, float *u
 }
 
 /* 实验 3：1 kHz 方波基波复阻抗与 ZOH 离散模型辨识 Ld / Lq */
-static CalibTick_t Run_Ls(float mech, float i_alpha, float i_beta,float u_app_alpha, float u_app_beta,float *u_alpha, float *u_beta)
+static CalibTick_t Calib_RunLs(float mech, float i_alpha, float i_beta,
+                               float u_app_alpha, float u_app_beta,
+                               float *u_alpha, float *u_beta)
 {
     if (fabsf(FOC_WrapPi(mech - ls.start_mech)) > CALIB_MAX_MOVE_RAD)
     {
@@ -507,7 +514,8 @@ static CalibTick_t Run_Ls(float mech, float i_alpha, float i_beta,float u_app_al
         return CALIB_TICK_DONE;
     }
 
-    FOC_InvPark(ls.is_d ? u_sq : 0.0f, ls.is_d ? 0.0f : u_sq,ls.lock_s, ls.lock_c, u_alpha, u_beta);
+    FOC_InvPark(ls.is_d ? u_sq : 0.0f, ls.is_d ? 0.0f : u_sq,
+                ls.lock_s, ls.lock_c, u_alpha, u_beta);
     return CALIB_TICK_RUN;
 }
 
@@ -516,12 +524,12 @@ static void Calib_Fail(void)
 {
     Bsp_PWM_Disable();
     calib_res.fail_phase = (uint8_t)stage;
-    calib_res.status = CALIB_ST_ERR;
+    calib_res.status = CALIB_STATUS_ERR;
     if (calib_motor != NULL && calib_motor->state == MOTOR_STATE_CALIB)
     {
         calib_motor->state = MOTOR_STATE_IDLE;
     }
     calib_motor = NULL;
     FOC_DMB();
-    stage = CALIB_IDLE;
+    stage = CALIB_STAGE_IDLE;
 }

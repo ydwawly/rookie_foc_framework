@@ -1,5 +1,6 @@
 /**
   * @file key.h
+  * @brief 板载按键短按与长按事件检测接口
   */
 
 #ifndef KEY_H

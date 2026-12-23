@@ -37,20 +37,20 @@ extern "C" {
 /* 枚举定义 */
 typedef enum
 {
-    CALIB_ST_IDLE = 0U, /*!< 空闲 */
-    CALIB_ST_RUNNING = 1U, /*!< 辨识中 */
-    CALIB_ST_OK = 2U, /*!< 完成，结果已回写 Motor_t */
-    CALIB_ST_ERR = 3U /*!< 异常中止，阶段见 fail_phase */
+    CALIB_STATUS_IDLE = 0U, /*!< 空闲 */
+    CALIB_STATUS_RUNNING = 1U, /*!< 辨识中 */
+    CALIB_STATUS_OK = 2U, /*!< 完成，结果已回写 Motor_t */
+    CALIB_STATUS_ERR = 3U /*!< 异常中止，阶段见 fail_phase */
 } CalibStatus_t;
 
 typedef enum
 {
-    CALIB_IDLE = 0U,
-    CALIB_ZERO = 1U, /*!< 双向电零位与方向 */
-    CALIB_RS = 2U, /*!< 双档差分相电阻 Rs */
-    CALIB_LD = 3U, /*!< d 轴电感 Ld */
-    CALIB_LQ = 4U, /*!< q 轴电感 Lq */
-    CALIB_APPLY_PI = 5U /*!< PWM 已关闭，等待主循环写回参数并更新 PI */
+    CALIB_STAGE_IDLE = 0U,
+    CALIB_STAGE_ZERO = 1U, /*!< 双向电零位与方向 */
+    CALIB_STAGE_RS = 2U, /*!< 双档差分相电阻 Rs */
+    CALIB_STAGE_LD = 3U, /*!< d 轴电感 Ld */
+    CALIB_STAGE_LQ = 4U, /*!< q 轴电感 Lq */
+    CALIB_STAGE_APPLY_PI = 5U /*!< PWM 已关闭，等待主循环写回参数并更新 PI */
 } CalibStage_t;
 
 typedef enum

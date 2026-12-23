@@ -14,7 +14,7 @@ extern "C" {
 #include <stdint.h>
 
 bool Bsp_Uart_IsTxReady(void);
-bool Bsp_Uart_SendDma(const uint8_t *data, uint16_t size);
+bool Bsp_Uart_SendDMA(const uint8_t *data, uint16_t size);
 
 #ifdef __cplusplus
 }

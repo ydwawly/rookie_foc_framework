@@ -1,5 +1,6 @@
 /**
   * @file vofa.h
+  * @brief VOFA+ JustFloat 浮点波形上报接口
   */
 
 #ifndef VOFA_H

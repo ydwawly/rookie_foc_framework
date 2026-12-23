@@ -15,9 +15,9 @@ static inline uint16_t LED_ClampBrightness(uint16_t val);
 /**
   * @brief 启动 TIM4 三通道 PWM 并默认熄灭 RGB 灯
   */
-void Bsp_Led_Init(void)
+void Bsp_LED_Init(void)
 {
-    Bsp_Led_Off();
+    Bsp_LED_Off();
     HAL_TIM_PWM_Start(&htim4, TIM_CHANNEL_1);
     HAL_TIM_PWM_Start(&htim4, TIM_CHANNEL_2);
     HAL_TIM_PWM_Start(&htim4, TIM_CHANNEL_4);
@@ -29,7 +29,7 @@ void Bsp_Led_Init(void)
   * @param green 绿通道亮度 (0~1000)
   * @param blue 蓝通道亮度 (0~1000)
   */
-void Bsp_Led_SetRGB(uint16_t red, uint16_t green, uint16_t blue)
+void Bsp_LED_SetRGB(uint16_t red, uint16_t green, uint16_t blue)
 {
     __HAL_TIM_SET_COMPARE(&htim4, TIM_CHANNEL_4, LED_ClampBrightness(red));
     __HAL_TIM_SET_COMPARE(&htim4, TIM_CHANNEL_2, LED_ClampBrightness(green));
@@ -39,9 +39,9 @@ void Bsp_Led_SetRGB(uint16_t red, uint16_t green, uint16_t blue)
 /**
   * @brief 熄灭 RGB 三色灯
   */
-void Bsp_Led_Off(void)
+void Bsp_LED_Off(void)
 {
-    Bsp_Led_SetRGB(0U, 0U, 0U);
+    Bsp_LED_SetRGB(0U, 0U, 0U);
 }
 
 /* 私有函数实现 */

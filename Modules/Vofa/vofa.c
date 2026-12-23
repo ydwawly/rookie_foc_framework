@@ -1,5 +1,6 @@
 /**
   * @file vofa.c
+  * @brief VOFA+ JustFloat 浮点波形打包与 DMA 非阻塞发送实现
   */
 
 #include "vofa.h"
@@ -39,5 +40,5 @@ bool Mod_Vofa_Send(const float *ch, uint8_t count)
     memcpy(vofa_tx_buf, ch, data_bytes);
     memcpy(&vofa_tx_buf[data_bytes], vofa_tail, VOFA_TAIL_SIZE);
 
-    return Bsp_Uart_SendDma(vofa_tx_buf, (uint16_t)(data_bytes + VOFA_TAIL_SIZE));
+    return Bsp_Uart_SendDMA(vofa_tx_buf, (uint16_t)(data_bytes + VOFA_TAIL_SIZE));
 }
