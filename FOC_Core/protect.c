@@ -1,28 +1,29 @@
 /**
   * @file protect.c
-  * @brief 物理级保护模块实现（纯逻辑，不直接依赖 BSP 头文件）
+  * @brief 物理级保护模块实现（纯逻辑，不直接依赖 BSP 头文件，便于宿主机单元测试）
+  * @note 所有边界判断均采用正向有效区间取反 !(x >= min && x <= max)，确保 NaN 必然触发保护
   */
 
-/* Includes ------------------------------------------------------------------*/
+/* Includes */
 #include "protect.h"
 #include "motor_config.h"
 #include <math.h>
 
-/* 私有变量 ------------------------------------------------------------------*/
-#define PROTECT_OVERSPEED_DEBOUNCE_MS 15U
-#define PROTECT_STALL_DEBOUNCE_MS 3000U
-#define PROTECT_STALL_SPEED_RPM 15.0f
-#define PROTECT_STALL_CURRENT_A (0.85f * MOTOR_MAX_CURRENT_A)
+/* 私有常量与去抖计数器 */
+#define PROTECT_OVERSPEED_DEBOUNCE_MS 15U /*!< 超速去抖次数（1 kHz 下即 15 ms，避开单点毛刺） */
+#define PROTECT_STALL_DEBOUNCE_MS 3000U /*!< 闭环满流堵转持续上限（3000 ms = 3 s） */
+#define PROTECT_STALL_SPEED_RPM 15.0f /*!< 判定为堵转静止的转速上限 (rpm) */
+#define PROTECT_STALL_CURRENT_A (0.85f * MOTOR_MAX_CURRENT_A) /*!< 判定为堵转过载的电流矢量门槛 (A) */
 
-static uint8_t overspeed_cnt;
-static uint16_t stall_cnt;
-static uint8_t vbus_err_cnt = 0U;
-static uint8_t temp_err_cnt = 0U;
+static uint8_t vbus_err_cnt = 0U; /*!< 母线过欠压连续越界计数 (ms) */
+static uint8_t temp_err_cnt = 0U; /*!< MOS 过温连续越界计数 (ms) */
+static uint8_t overspeed_cnt = 0U; /*!< 超速连续越界计数 (ms) */
+static uint16_t stall_cnt = 0U; /*!< 闭环满流堵转连续计数 (ms) */
 
-/* 对外函数 ------------------------------------------------------------------*/
+/* 对外函数 */
 
 /**
-  * @brief 复位保护去抖计数
+  * @brief 复位全部保护去抖计数（使能电机、停机或清故障时调用）
   */
 void Protect_Reset(void)
 {
@@ -33,7 +34,7 @@ void Protect_Reset(void)
 }
 
 /**
-  * @brief 20 kHz 快速软过流检查（任相超限立即上报，不去抖）
+  * @brief 20 kHz 快速软过流检查（任一相超限或 NaN 立即上报，不去抖）
   * @param ia A 相电流 (A)
   * @param ib B 相电流 (A)
   * @param ic C 相电流 (A)
@@ -41,6 +42,7 @@ void Protect_Reset(void)
   */
 uint16_t Protect_CheckFast(float ia, float ib, float ic)
 {
+    /* 过流属于瞬态烧管风险，零去抖立即关断；正向区间取反同步拦截 NaN */
     if (!(ia >= -PROTECT_CURRENT_MAX_A && ia <= PROTECT_CURRENT_MAX_A &&
           ib >= -PROTECT_CURRENT_MAX_A && ib <= PROTECT_CURRENT_MAX_A &&
           ic >= -PROTECT_CURRENT_MAX_A && ic <= PROTECT_CURRENT_MAX_A))
@@ -66,6 +68,7 @@ uint16_t Protect_CheckSlow(float vbus, float temp_c, bool enc_lost,
 {
     uint16_t fault = FAULT_NONE;
 
+    /* 1. 母线过欠压保护（3 ms 去抖，滤除启停瞬间母线电容纹波） */
     if (!(vbus >= PROTECT_VBUS_MIN_V && vbus <= PROTECT_VBUS_MAX_V))
     {
         if (++vbus_err_cnt >= PROTECT_VBUS_DEBOUNCE_MS)
@@ -78,6 +81,7 @@ uint16_t Protect_CheckSlow(float vbus, float temp_c, bool enc_lost,
         vbus_err_cnt = 0U;
     }
 
+    /* 2. MOS 过温保护（100 ms 去抖；下限 -273.15 ℃ 同步拦截传感器 NaN） */
     if (!(temp_c >= -273.15f && temp_c <= PROTECT_TEMP_MAX_C))
     {
         if (++temp_err_cnt >= PROTECT_TEMP_DEBOUNCE_MS)
@@ -90,11 +94,13 @@ uint16_t Protect_CheckSlow(float vbus, float temp_c, bool enc_lost,
         temp_err_cnt = 0U;
     }
 
+    /* 3. 编码器失联保护（仅闭环模式传入有效标志，底层已做 5 ms 通信超时判定） */
     if (enc_lost)
     {
         fault |= FAULT_SENSOR_LOST;
     }
 
+    /* 4. 超速飞车保护（15 ms 去抖，防止电零位或编码器方向配反时正反馈加速飞车） */
     if (!(speed_rpm >= -PROTECT_OVERSPEED_RPM && speed_rpm <= PROTECT_OVERSPEED_RPM))
     {
         if (++overspeed_cnt >= PROTECT_OVERSPEED_DEBOUNCE_MS)
@@ -107,6 +113,7 @@ uint16_t Protect_CheckSlow(float vbus, float temp_c, bool enc_lost,
         overspeed_cnt = 0U;
     }
 
+    /* 5. 闭环满流死堵保护（持续 3 s 高电流且几乎不转，用幅值平方比较省掉 sqrtf） */
     if (closed_loop && fabsf(speed_rpm) < PROTECT_STALL_SPEED_RPM &&
         id * id + iq * iq >= PROTECT_STALL_CURRENT_A * PROTECT_STALL_CURRENT_A)
     {

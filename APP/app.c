@@ -1,5 +1,5 @@
 /**
-  * @file  app.c
+  * @file app.c
   * @brief 应用层调度：初始化、500 Hz 波形上报、100 Hz 按键/命令与 20 kHz 中断转发
   */
 
@@ -17,13 +17,13 @@
 #include "calib.h"
 #endif /* FOC_ENABLE_CALIB */
 
-/* 对外全局变量（Live Watch 入口） */
+/* 对外全局变量（供调试器 Live Watch 直接读写） */
 Motor_t motor;
 volatile AppCmd_t cmd_enable = APP_CMD_STOP;
 volatile uint8_t cmd_mode = CTRL_MODE_OPENLOOP;
 
 /* 私有变量 */
-static volatile bool foc_ready = false; /*!< 20 kHz 快环中断闸门 */
+static volatile bool foc_ready = false; /*!< 20 kHz 快环中断闸门，初始化完成后才开放 */
 static uint32_t last_vofa_ms = 0U; /*!< 500 Hz VOFA+ 节拍时刻 (ms) */
 static uint32_t last_ui_ms = 0U; /*!< 100 Hz UI 节拍时刻 (ms) */
 
@@ -42,43 +42,50 @@ static void App_UiTask_100Hz(void);
 /* 对外函数 */
 
 /**
-  * @brief 应用层初始化：依次启动底座、组件与 FOC 核心，最后开放快环中断
+  * @brief 应用层初始化：依次启动板级底座、按键组件与 FOC 核心，最后开放快环中断
   */
 void App_Init(void)
 {
+    /* 1. 启动硬件底座并阻塞完成 2048 点 ADC 零偏校准，失败直接停机报红灯 */
     if (!Bsp_Init())
     {
         Bsp_Panic();
     }
 
+    /* 2. 初始化板载按键（上电已按住时屏蔽松手误触发） */
     Mod_Key_Init();
 
+    /* 3. 初始化 FOC 核心并填入新手开箱即用的安全默认目标 */
     Motor_Init(&motor);
     motor.openloop_rpm = 30.0f;
     motor.openloop_uq = 1.0f;
     motor.target_speed = 60.0f;
 
+    /* 4. 内存屏障确保 motor 与外设状态全部写完后，再打开 20 kHz 中断闸门 */
     FOC_DMB();
     foc_ready = true;
 
+    /* 5. 点亮待命绿灯并初始化非实时任务节拍基准 */
     Bsp_LED_SetRGB(0U, 300U, 0U);
     last_vofa_ms = Bsp_GetTickMs();
     last_ui_ms = last_vofa_ms;
 }
 
 /**
-  * @brief 主循环非实时任务（由 main while(1) 调用）
+  * @brief 主循环非实时任务（由 main while(1) 持续调用）
   */
 void App_Loop(void)
 {
+    /* 按键自带 10 ms 门控，放主循环外层避免与 100 Hz UI 任务发生双门控拍频错位 */
     Mod_Key_Poll();
 #if FOC_ENABLE_CALIB
+    /* 静态辨识的非实时保护监测与末段 PI 增益安全回写 */
     Calib_Process(&motor);
 #endif /* FOC_ENABLE_CALIB */
 
     uint32_t now_ms = Bsp_GetTickMs();
 
-    /* 500 Hz：VOFA+ 波形上报 */
+    /* 500 Hz：在主循环更新 NTC 温度 logf() 缓存（避免占用 20 kHz 中断），并 DMA 上报 VOFA+ 波形 */
     if ((now_ms - last_vofa_ms) >= 2U)
     {
         last_vofa_ms = now_ms;
@@ -91,7 +98,7 @@ void App_Loop(void)
         (void)Mod_Vofa_Send(ch, 8U);
     }
 
-    /* 100 Hz：按键扫描、命令执行与状态灯刷新 */
+    /* 100 Hz：统一响应板载按键与 Live Watch 命令，并刷新状态灯 */
     if ((now_ms - last_ui_ms) >= 10U)
     {
         last_ui_ms = now_ms;
@@ -100,7 +107,8 @@ void App_Loop(void)
 }
 
 /**
-  * @brief 20 kHz 快环入口（由 ADC 注入完成中断调用）
+  * @brief 20 kHz 快环入口（由 ADC1_2 注入完成中断调用）
+  * @note 辨识态与普通运行态互斥共用该 20 kHz 节拍，保障功率级控制权唯一
   */
 void App_OnFastLoop_20kHz(void)
 {
@@ -121,10 +129,11 @@ void App_OnFastLoop_20kHz(void)
 }
 
 /**
-  * @brief 硬件过流/驱动故障入口（由 EXTI2 中断调用）
+  * @brief 硬件过流/驱动故障入口（由 EXTI2 外部比较器跳闸中断调用）
   */
 void App_OnHwFault(void)
 {
+    /* 无论是否正在辨识，硬件故障均以最高优先级中止流程并锁存 FAULT */
 #if FOC_ENABLE_CALIB
     Calib_Abort();
 #endif /* FOC_ENABLE_CALIB */
@@ -132,7 +141,7 @@ void App_OnHwFault(void)
 }
 
 /**
-  * @brief ADC 注入溢出故障入口（由 ADC1_2 中断调用）
+  * @brief ADC 注入队列溢出故障入口（由 ADC1_2 错误中断调用）
   */
 void App_OnAdcFault(void)
 {
@@ -144,20 +153,20 @@ void App_OnAdcFault(void)
 
 /* 私有函数实现 */
 
-/* 100 Hz UI 任务：按键映射 -> 命令执行 -> 状态灯刷新 */
+/* 100 Hz UI 任务：故障/辨识边沿撤回命令 -> 按键映射 -> 命令分发 -> 状态灯刷新 */
 static void App_UiTask_100Hz(void)
 {
     static MotorState_t prev_state = MOTOR_STATE_IDLE;
     MotorState_t cur = motor.state;
 
-    /* 1. 故障沿或辨识结束沿：自动撤回命令，防误重启 */
+    /* 1. 故障沿或辨识结束沿：自动撤回 cmd_enable，防止清故障或辨识完后意外自启 */
     if ((prev_state == MOTOR_STATE_RUN && cur == MOTOR_STATE_FAULT) ||
         (prev_state == MOTOR_STATE_CALIB && cur != MOTOR_STATE_CALIB))
     {
         cmd_enable = APP_CMD_STOP;
     }
 
-    /* 2. 按键映射：KEY1 短按启停/清故障、长按辨识；KEY2 短按切模式、长按急停 */
+    /* 2. 按键映射：KEY1 短按启停/清故障、长按启辨识；KEY2 待命态短按切模式、长按急停 */
     KeyEvent_t k1 = Mod_Key_GetEvent(KEY_ID_1);
     KeyEvent_t k2 = Mod_Key_GetEvent(KEY_ID_2);
 
@@ -172,6 +181,7 @@ static void App_UiTask_100Hz(void)
         cmd_enable = APP_CMD_CALIB_STATIC;
     }
 
+    /* 禁止运行中热切控制模式，必须在待命态切换后重新启动 */
     if (k2 == KEY_EVENT_CLICK && cur == MOTOR_STATE_IDLE)
     {
         cmd_mode = (uint8_t)((cmd_mode + 1U) % ((uint8_t)CTRL_MODE_POSITION + 1U));
@@ -181,7 +191,7 @@ static void App_UiTask_100Hz(void)
         cmd_enable = APP_CMD_STOP;
     }
 
-    /* 3. 命令分发（统一响应按键与 Live Watch） */
+    /* 3. 命令分发（按键与 Live Watch 共用同一状态转换路径） */
     switch (cmd_enable)
     {
         case APP_CMD_START:
@@ -189,6 +199,7 @@ static void App_UiTask_100Hz(void)
             {
                 (void)Motor_Enable(&motor, (CtrlMode_t)cmd_mode);
             }
+            /* 启动被安全条件拒绝时立即撤回命令，避免条件刚恢复就突然转动 */
             if (motor.state != MOTOR_STATE_RUN)
             {
                 cmd_enable = APP_CMD_STOP;
@@ -220,6 +231,7 @@ static void App_UiTask_100Hz(void)
                 Calib_Abort();
             }
 #endif /* FOC_ENABLE_CALIB */
+            /* 仅在运行态或门极仍使能时执行关断，避免待命态每 10 ms 反复进临界区并清空预置目标 */
             if (cur == MOTOR_STATE_RUN || Bsp_PWM_IsEnabled())
             {
                 Motor_Disable(&motor);
@@ -228,7 +240,7 @@ static void App_UiTask_100Hz(void)
             break;
     }
 
-    /* 4. 刷新 RGB 状态灯 */
+    /* 4. 按最终状态刷新 RGB 状态灯 */
     prev_state = motor.state;
     uint8_t idx = (prev_state <= MOTOR_STATE_CALIB) ? (uint8_t)prev_state : (uint8_t)MOTOR_STATE_FAULT;
     Bsp_LED_SetRGB(led_rgb[idx][0], led_rgb[idx][1], led_rgb[idx][2]);
