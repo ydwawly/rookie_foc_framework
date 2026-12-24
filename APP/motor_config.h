@@ -40,7 +40,7 @@ extern "C" {
 #define SPEED_ACCEL_RPM_S 500.0f /*!< 速度指令斜坡加速度 (rpm/s) */
 #define SPEED_LOOP_KP 0.015f /*!< 速度环比例增益 (A/rpm) */
 #define SPEED_LOOP_KI 0.15f /*!< 速度环积分增益 (A/(rpm·s)) */
-#define POS_LOOP_KP 60.0f /*!< 位置环比例增益 (rpm/rad) */
+#define POS_LOOP_KP 300.0f /*!< 位置环比例增益 (rpm/rad) */
 #define POS_MAX_SPEED_RPM 120.0f /*!< 位置环输出限速 (rpm) */
 
 /* 4. 物理保护阈值 */

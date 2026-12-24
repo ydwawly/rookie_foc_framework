@@ -159,10 +159,10 @@ void CompBoard_SpeedFF(Motor_t *m)
         return;
     }
 
-    /* 1. 库仑摩擦前馈：按参考转速方向提供恒定偏置电流，零速死区内归零防符号来回抖振 */
+    /* 1. 库仑摩擦前馈：仅速度模式按参考转速方向提供恒定偏置电流，位置模式交由速度环积分单调吸收防极限环 */
     float abs_rpm = fabsf(m->speed_ref);
     float iq_fric = 0.0f;
-    if (abs_rpm >= COMP_COGGING_DEADBAND_RPM)
+    if (m->mode == CTRL_MODE_SPEED && abs_rpm >= COMP_COGGING_DEADBAND_RPM)
     {
         iq_fric = (m->speed_ref > 0.0f) ? COMP_COGGING_FRIC_A : -COMP_COGGING_FRIC_A;
     }
