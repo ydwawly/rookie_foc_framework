@@ -84,19 +84,23 @@ void CompBoard_SpeedIn(Motor_t *m)
 
     /*
      * 2. 低速高刚度 -> 中高速平滑退回调度：
-     *    - 低速段齿槽与静摩擦扰动显著，需要更高的 Kp/Ki 来压低转速波动；
-     *    - 提高 Kp/Ki 时必须同步缩短测速滤波时间常数 tau_lpf_s，否则滤波相位滞后会吃掉相位裕度引发振荡；
+     *    - 速度模式低速段需要较高 Kp/Ki 压低齿槽与摩擦波动，并缩短 tau_lpf_s 保持相位裕度；
+     *    - 位置模式静止/微步段单独采用更高相位裕度组合（较低 Kp + 更短 tau），消除 70 Hz 内环谐振微振；
      *    - 中高速段通过 ratio 平滑退回保守增益与较长滤波常数，抑制高频编码器噪声放大。
      */
 #if COMP_SPEED_SCHED_EN
+    bool is_pos = (m->state == MOTOR_STATE_RUN && m->mode == CTRL_MODE_POSITION);
+    float low_kp = is_pos ? COMP_POS_LOW_KP : COMP_SPEED_LOW_KP;
+    float low_ki = is_pos ? COMP_POS_LOW_KI : COMP_SPEED_LOW_KI;
+    float low_tau = is_pos ? COMP_POS_LOW_TAU_S : COMP_SPEED_LOW_TAU_S;
     float ratio = Comp_FadeWeight(abs_rpm, COMP_SPEED_SCHED_LO_RPM, COMP_SPEED_SCHED_HI_RPM);
-    tau_lpf_s = COMP_SPEED_LOW_TAU_S + ratio * (SPEED_LPF_TAU_S - COMP_SPEED_LOW_TAU_S);
+    tau_lpf_s = low_tau + ratio * (SPEED_LPF_TAU_S - low_tau);
 
     if (m->state == MOTOR_STATE_RUN &&
         (m->mode == CTRL_MODE_SPEED || m->mode == CTRL_MODE_POSITION))
     {
-        m->pid_speed.kp = COMP_SPEED_LOW_KP + ratio * (SPEED_LOOP_KP - COMP_SPEED_LOW_KP);
-        m->pid_speed.ki = COMP_SPEED_LOW_KI + ratio * (SPEED_LOOP_KI - COMP_SPEED_LOW_KI);
+        m->pid_speed.kp = low_kp + ratio * (SPEED_LOOP_KP - low_kp);
+        m->pid_speed.ki = low_ki + ratio * (SPEED_LOOP_KI - low_ki);
     }
 #endif /* COMP_SPEED_SCHED_EN */
 

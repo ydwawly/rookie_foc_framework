@@ -43,9 +43,12 @@ extern "C" {
 #define COMP_DEADTIME_OL_LPF_HZ 2.0f /*!< 开环模式重构相电流方向用的低通截止频率 (Hz) */
 
 /* 6. 本板专属调优参数（仅由 comp_board.c 使用） */
-#define COMP_SPEED_LOW_KP 0.028f /*!< 低速段速度环比例增益 (A/rpm) */
-#define COMP_SPEED_LOW_KI 1.00f /*!< 低速段速度环积分增益 (A/(rpm·s)) */
-#define COMP_SPEED_LOW_TAU_S 0.002f /*!< 低速段测速低通时间常数 (s) */
+#define COMP_SPEED_LOW_KP 0.028f /*!< 速度模式低速段速度环比例增益 (A/rpm) */
+#define COMP_SPEED_LOW_KI 1.00f /*!< 速度模式低速段速度环积分增益 (A/(rpm·s)) */
+#define COMP_SPEED_LOW_TAU_S 0.002f /*!< 速度模式低速段测速低通时间常数 (s) */
+#define COMP_POS_LOW_KP 0.018f /*!< 位置模式低速段内环比例增益，提升相位裕度抑制 70 Hz 微振 (A/rpm) */
+#define COMP_POS_LOW_KI 1.00f /*!< 位置模式低速段内环积分增益 (A/(rpm·s)) */
+#define COMP_POS_LOW_TAU_S 0.001f /*!< 位置模式低速段测速低通时间常数 (s) */
 #define COMP_SPEED_SCHED_LO_RPM 15.0f /*!< 低速高刚度保持上限 (rpm) */
 #define COMP_SPEED_SCHED_HI_RPM 35.0f /*!< 退回默认增益终点 (rpm) */
 
